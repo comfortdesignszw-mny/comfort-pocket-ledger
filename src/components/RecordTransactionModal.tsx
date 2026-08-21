@@ -7,7 +7,19 @@
  */
 
 import React, { useState } from 'react';
-import { X, Check, UserPlus, Users, Tag, AlertCircle, ArrowUpRight, ArrowDownLeft } from 'lucide-react';
+import {
+  X,
+  Check,
+  UserPlus,
+  Users,
+  Tag,
+  AlertCircle,
+  ArrowUpRight,
+  ArrowDownLeft,
+  FileText,
+  Plus,
+  RotateCcw,
+} from 'lucide-react';
 import {
   Transaction,
   TransactionType,
@@ -17,7 +29,8 @@ import {
   DebtorWithBalance,
 } from '../types';
 import { saveTransaction, getAllDebtors, createDebtor } from '../db/storage';
-import { parseToCents } from '../utils/formatters';
+import { parseToCents, formatUsd } from '../utils/formatters';
+import { generateSaleReceiptPdf } from '../utils/receiptGenerator';
 import { Keypad } from './Keypad';
 import { Translations } from '../i18n/translations';
 
@@ -30,29 +43,39 @@ interface RecordTransactionModalProps {
   onSuccess?: (tx: Transaction) => void;
 }
 
-const COMMON_SALE_TAGS = [
-  'Tomatoes',
-  'Cooking Oil',
-  'Airtime $1',
-  'Airtime $2',
-  'Onions',
-  'Cabbage',
-  'Eggs',
-  'Sugar 2kg',
-  'Rice',
-  'Bread',
-  'Mazoe',
-  'Matches',
+interface QuickItem {
+  id: string;
+  name: string;
+  defaultPriceCents?: number;
+  category?: ExpenseCategory;
+}
+
+const COMMON_SALE_ITEMS: QuickItem[] = [
+  { id: 'tomatoes', name: 'Tomatoes', defaultPriceCents: 200 },
+  { id: 'oil', name: 'Cooking Oil 2L', defaultPriceCents: 450 },
+  { id: 'airtime1', name: 'Airtime $1', defaultPriceCents: 100 },
+  { id: 'airtime2', name: 'Airtime $2', defaultPriceCents: 200 },
+  { id: 'onions', name: 'Onions 1kg', defaultPriceCents: 150 },
+  { id: 'cabbage', name: 'Cabbage', defaultPriceCents: 100 },
+  { id: 'eggs', name: 'Eggs (Crate)', defaultPriceCents: 450 },
+  { id: 'sugar', name: 'Sugar 2kg', defaultPriceCents: 250 },
+  { id: 'rice', name: 'Rice 2kg', defaultPriceCents: 200 },
+  { id: 'bread', name: 'Bread', defaultPriceCents: 100 },
+  { id: 'mazoe', name: 'Mazoe 2L', defaultPriceCents: 350 },
+  { id: 'matches', name: 'Matches (Box)', defaultPriceCents: 25 },
+  { id: 'soap', name: 'Washing Soap', defaultPriceCents: 100 },
+  { id: 'flour', name: 'Meal Meal 10kg', defaultPriceCents: 650 },
 ];
 
-const COMMON_EXPENSE_TAGS = [
-  'Wholesale restock',
-  'Kombi fare',
-  'Stall ticket',
-  'Pushcart gonyeti',
-  'Sadza lunch',
-  'WhatsApp data',
-  'Plastic carrier bags',
+const COMMON_EXPENSE_ITEMS: QuickItem[] = [
+  { id: 'restock', name: 'Wholesale restock', category: 'Stock/Restock', defaultPriceCents: 2000 },
+  { id: 'kombi', name: 'Kombi fare', category: 'Transport', defaultPriceCents: 150 },
+  { id: 'stall', name: 'Stall ticket / Fee', category: 'Rent/Stall fee', defaultPriceCents: 100 },
+  { id: 'gonyeti', name: 'Pushcart (Gonyeti)', category: 'Transport', defaultPriceCents: 100 },
+  { id: 'lunch', name: 'Sadza lunch', category: 'Food', defaultPriceCents: 150 },
+  { id: 'data', name: 'WhatsApp data bundle', category: 'Airtime/Data', defaultPriceCents: 100 },
+  { id: 'bags', name: 'Plastic carrier bags', category: 'Stock/Restock', defaultPriceCents: 100 },
+  { id: 'cleaning', name: 'Cleaning fee', category: 'Rent/Stall fee', defaultPriceCents: 50 },
 ];
 
 export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
@@ -68,6 +91,8 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
     editingTransaction ? (editingTransaction.amountUsd / 100).toFixed(2) : ''
   );
   const [description, setDescription] = useState<string>(editingTransaction?.description || '');
+  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
+  const [downloadPdfOnSave, setDownloadPdfOnSave] = useState<boolean>(type === 'sale');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(editingTransaction?.paymentMethod || 'cash');
   const [category, setCategory] = useState<ExpenseCategory>(
     (editingTransaction?.category as ExpenseCategory) || 'Stock/Restock'
@@ -88,6 +113,44 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
   const filteredDebtors = debtorsList.filter((d) =>
     d.name.toLowerCase().includes(debtorSearch.toLowerCase())
   );
+
+  const availableQuickItems = type === 'sale' ? COMMON_SALE_ITEMS : COMMON_EXPENSE_ITEMS;
+
+  const handleToggleItem = (item: QuickItem) => {
+    let nextSelected: string[];
+    if (selectedItemIds.includes(item.id)) {
+      nextSelected = selectedItemIds.filter((id) => id !== item.id);
+    } else {
+      nextSelected = [...selectedItemIds, item.id];
+    }
+    setSelectedItemIds(nextSelected);
+
+    // If items are selected, join their descriptions
+    const selectedObjects = availableQuickItems.filter((i) => nextSelected.includes(i.id));
+    if (selectedObjects.length > 0) {
+      setDescription(selectedObjects.map((i) => i.name).join(', '));
+
+      // Calculate sum of default prices
+      const sumCents = selectedObjects.reduce((acc, i) => acc + (i.defaultPriceCents || 0), 0);
+      if (sumCents > 0) {
+        setAmountStr((sumCents / 100).toFixed(2));
+      }
+
+      // If expense item has a category, set the category
+      const lastItemWithCategory = [...selectedObjects].reverse().find((i) => i.category);
+      if (lastItemWithCategory?.category) {
+        setCategory(lastItemWithCategory.category);
+      }
+    } else {
+      // Cleared all
+      setDescription('');
+    }
+  };
+
+  const handleClearSelectedItems = () => {
+    setSelectedItemIds([]);
+    setDescription('');
+  };
 
   const handleSave = () => {
     setErrorMessage('');
@@ -115,6 +178,11 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
       createdAt: editingTransaction ? editingTransaction.createdAt : Date.now(),
     });
 
+    if (type === 'sale' && downloadPdfOnSave) {
+      const debtor = selectedDebtorId ? debtorsList.find((d) => d.id === selectedDebtorId) : null;
+      generateSaleReceiptPdf(saved, undefined, debtor);
+    }
+
     if (onSuccess) onSuccess(saved);
     onClose();
   };
@@ -131,6 +199,8 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
     setNewDebtorPhone('');
     setDebtorSearch('');
   };
+
+  const selectedCount = selectedItemIds.length;
 
   return (
     <div
@@ -241,42 +311,85 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
             </div>
           )}
 
-          {/* Quick Tags for Description */}
-          <div className="space-y-1.5" id="quick-tags-section">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-              <Tag className="w-3.5 h-3.5 text-slate-500" />
-              <span>{t.quickTags}:</span>
+          {/* Quick Items for Multi-Selection Description & Pricing */}
+          <div className="space-y-2" id="quick-tags-section">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                <Tag className="w-3.5 h-3.5 text-indigo-600" />
+                <span>{t.quickTags} (Select multiple):</span>
+              </div>
+              {selectedCount > 0 && (
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200">
+                    {selectedCount} item{selectedCount > 1 ? 's' : ''} marked
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleClearSelectedItems}
+                    className="text-[11px] text-slate-500 hover:text-rose-600 font-semibold flex items-center gap-0.5 underline"
+                  >
+                    <RotateCcw className="w-3 h-3" /> Clear
+                  </button>
+                </div>
+              )}
             </div>
-            <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto py-1">
-              {(type === 'sale' ? COMMON_SALE_TAGS : COMMON_EXPENSE_TAGS).map((tag) => (
-                <button
-                  key={tag}
-                  type="button"
-                  id={`tag-btn-${tag.replace(/\s+/g, '-').toLowerCase()}`}
-                  onClick={() => setDescription(tag)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors touch-manipulation ${
-                    description === tag
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
-                  }`}
-                >
-                  {tag}
-                </button>
-              ))}
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-36 overflow-y-auto p-1 bg-slate-50 border border-slate-200 rounded-2xl">
+              {availableQuickItems.map((item) => {
+                const isSelected = selectedItemIds.includes(item.id);
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    id={`quick-item-btn-${item.id}`}
+                    onClick={() => handleToggleItem(item)}
+                    className={`px-2.5 py-2 rounded-xl text-xs font-semibold border flex items-center justify-between gap-1 transition-all touch-manipulation text-left ${
+                      isSelected
+                        ? type === 'sale'
+                          ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs ring-1 ring-emerald-500'
+                          : 'bg-rose-600 text-white border-rose-700 shadow-xs ring-1 ring-rose-500'
+                        : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-100 hover:border-slate-300'
+                    }`}
+                  >
+                    <span className="truncate flex items-center gap-1">
+                      {isSelected ? (
+                        <Check className="w-3.5 h-3.5 shrink-0 stroke-[3]" />
+                      ) : (
+                        <Plus className="w-3 h-3 shrink-0 opacity-40" />
+                      )}
+                      <span className="truncate">{item.name}</span>
+                    </span>
+                    {item.defaultPriceCents && (
+                      <span
+                        className={`text-[10px] font-mono shrink-0 px-1 py-0.5 rounded ${
+                          isSelected
+                            ? 'bg-black/20 text-white font-bold'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {formatUsd(item.defaultPriceCents)}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {/* Description Text Input (Optional) */}
+          {/* Description Text Input */}
           <div className="space-y-1" id="description-input-section">
-            <label className="text-xs font-semibold text-slate-700 block">
-              {t.description}
-            </label>
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-semibold text-slate-700 block">
+                {t.description}
+              </label>
+              <span className="text-[11px] text-slate-400">Combine multiple or type custom</span>
+            </div>
             <input
               type="text"
               id="transaction-desc-input"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder={type === 'sale' ? 'e.g. 2x Tomatoes basket, Airtime' : 'e.g. Kombi fare to Mbare'}
+              placeholder={type === 'sale' ? 'e.g. Tomatoes, Cooking Oil, Bread' : 'e.g. Kombi fare, Stall ticket'}
               className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
             />
           </div>
@@ -494,6 +607,28 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
               className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-slate-800 text-xs focus:outline-none focus:ring-1 focus:ring-slate-800"
             />
           </div>
+
+          {/* PDF Receipt Option for Sales */}
+          {type === 'sale' && (
+            <label
+              htmlFor="download-pdf-on-save-checkbox"
+              className="flex items-center gap-2 p-2.5 bg-indigo-50 border border-indigo-200 rounded-xl cursor-pointer select-none hover:bg-indigo-100/70 transition-colors"
+            >
+              <input
+                type="checkbox"
+                id="download-pdf-on-save-checkbox"
+                checked={downloadPdfOnSave}
+                onChange={(e) => setDownloadPdfOnSave(e.target.checked)}
+                className="w-4 h-4 rounded text-indigo-600 focus:ring-indigo-500 border-slate-300"
+              />
+              <div className="flex items-center gap-1.5 flex-1 min-w-0">
+                <FileText className="w-4 h-4 text-indigo-600 shrink-0" />
+                <span className="text-xs font-bold text-indigo-950 truncate">
+                  Auto-download .PDF receipt on save
+                </span>
+              </div>
+            </label>
+          )}
         </div>
 
         {/* Modal Footer with 1 Large Save Button */}

@@ -14,9 +14,13 @@ import {
   Edit2,
   Users,
   MoreVertical,
+  FileText,
+  Download,
+  CheckCircle2,
 } from 'lucide-react';
 import { Transaction, DebtorWithBalance } from '../types';
 import { formatUsd, formatTime, formatDate } from '../utils/formatters';
+import { generateSaleReceiptPdf } from '../utils/receiptGenerator';
 
 interface TransactionItemProps {
   transaction: Transaction;
@@ -34,8 +38,16 @@ export const TransactionItem: React.FC<TransactionItemProps> = ({
   showDate = false,
 }) => {
   const [showActions, setShowActions] = useState(false);
+  const [isDownloaded, setIsDownloaded] = useState(false);
   const isSale = transaction.type === 'sale';
   const debtor = transaction.debtorId ? debtorsMap.get(transaction.debtorId) : null;
+
+  const handleDownloadReceipt = (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    generateSaleReceiptPdf(transaction, undefined, debtor);
+    setIsDownloaded(true);
+    setTimeout(() => setIsDownloaded(false), 2500);
+  };
 
   const isCredit = transaction.paymentMethod === 'credit';
   const borderAccent = isSale
@@ -120,8 +132,34 @@ export const TransactionItem: React.FC<TransactionItemProps> = ({
           </div>
         </div>
 
-        {/* Amount + Action Toggle */}
-        <div className="flex items-center gap-2 shrink-0">
+        {/* Amount + Action Toggle + Quick Receipt Button for Sales */}
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {isSale && (
+            <button
+              type="button"
+              id={`download-receipt-quick-btn-${transaction.id}`}
+              onClick={handleDownloadReceipt}
+              className={`p-1.5 sm:px-2 sm:py-1 rounded-xl text-xs font-bold border flex items-center gap-1 transition-all ${
+                isDownloaded
+                  ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                  : 'bg-slate-50 hover:bg-indigo-50 text-indigo-700 hover:text-indigo-900 border-slate-200 hover:border-indigo-300'
+              }`}
+              title="Download Sale Receipt (PDF)"
+            >
+              {isDownloaded ? (
+                <>
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                  <span className="hidden sm:inline text-[11px]">Downloaded</span>
+                </>
+              ) : (
+                <>
+                  <FileText className="w-3.5 h-3.5 text-indigo-600" />
+                  <span className="hidden sm:inline text-[11px]">PDF Receipt</span>
+                </>
+              )}
+            </button>
+          )}
+
           <div className="text-right">
             <div
               className={`font-mono font-black text-base sm:text-lg leading-tight ${
@@ -146,7 +184,19 @@ export const TransactionItem: React.FC<TransactionItemProps> = ({
 
       {/* Expanded quick action bar */}
       {showActions && (
-        <div className="mt-2.5 pt-2.5 border-t border-slate-100 flex items-center justify-end gap-2 animate-in fade-in duration-100">
+        <div className="mt-2.5 pt-2.5 border-t border-slate-100 flex items-center justify-end gap-2 flex-wrap animate-in fade-in duration-100">
+          {isSale && (
+            <button
+              type="button"
+              id={`download-receipt-menu-btn-${transaction.id}`}
+              onClick={handleDownloadReceipt}
+              className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-bold rounded-lg flex items-center gap-1 border border-indigo-200"
+            >
+              <Download className="w-3.5 h-3.5 text-indigo-600" />
+              <span>{isDownloaded ? 'Downloaded .PDF' : 'Download Receipt (.PDF)'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {

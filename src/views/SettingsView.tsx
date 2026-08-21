@@ -28,6 +28,9 @@ import {
   Share,
   WifiOff,
   Sparkles,
+  MapPin,
+  Phone,
+  Building2,
 } from 'lucide-react';
 import { AppSettings, SupportedLanguage } from '../types';
 import {
@@ -61,6 +64,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [showIosGuide, setShowIosGuide] = useState(false);
   const [businessName, setBusinessName] = useState(settings.businessName || '');
   const [ownerName, setOwnerName] = useState(settings.ownerName || '');
+  const [phoneNumber, setPhoneNumber] = useState(settings.phoneNumber || '');
+  const [address, setAddress] = useState(settings.address || '');
+  const [city, setCity] = useState(settings.city || '');
   const [isSavedProfile, setIsSavedProfile] = useState(false);
 
   // PIN settings state
@@ -78,7 +84,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
-    updateVendor(businessName, ownerName);
+    updateVendor(businessName, ownerName, address, city, phoneNumber);
     setIsSavedProfile(true);
     setTimeout(() => setIsSavedProfile(false), 3000);
   };
@@ -183,32 +189,87 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               id="business-name-input"
               value={businessName}
               onChange={(e) => setBusinessName(e.target.value)}
-              placeholder="e.g. Tendai's Stall - Mbare Musika"
+              placeholder="e.g. Tendai's Fresh Produce & Grocery"
               className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-slate-900 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
             />
           </div>
 
-          <div>
-            <label className="text-xs font-semibold text-slate-700 block mb-1">
-              {t.ownerName}
-            </label>
-            <input
-              type="text"
-              id="owner-name-input"
-              value={ownerName}
-              onChange={(e) => setOwnerName(e.target.value)}
-              placeholder="e.g. Tendai Moyo"
-              className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-slate-900 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                {t.ownerName}
+              </label>
+              <input
+                type="text"
+                id="owner-name-input"
+                value={ownerName}
+                onChange={(e) => setOwnerName(e.target.value)}
+                placeholder="e.g. Tendai Moyo"
+                className="w-full px-3.5 py-2.5 border border-slate-300 rounded-xl text-slate-900 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                {t.ownerPhone}
+              </label>
+              <div className="relative">
+                <input
+                  type="tel"
+                  id="owner-phone-input"
+                  value={phoneNumber}
+                  onChange={(e) => setPhoneNumber(e.target.value)}
+                  placeholder="e.g. +263 77 123 4567"
+                  className="w-full pl-9 pr-3.5 py-2.5 border border-slate-300 rounded-xl text-slate-900 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
+                />
+                <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                {t.businessAddress}
+              </label>
+              <div className="relative">
+                <input
+                  type="text"
+                  id="business-address-input"
+                  value={address}
+                  onChange={(e) => setAddress(e.target.value)}
+                  placeholder="e.g. Stand 45, Fresh Market or Shop 12 Arcade"
+                  className="w-full pl-9 pr-3.5 py-2.5 border border-slate-300 rounded-xl text-slate-900 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
+                />
+                <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                {t.businessCity}
+              </label>
+              <div className="relative">
+                <input
+                  type="text"
+                  id="business-city-input"
+                  value={city}
+                  onChange={(e) => setCity(e.target.value)}
+                  placeholder="e.g. Harare, Bulawayo, Mutare..."
+                  className="w-full pl-9 pr-3.5 py-2.5 border border-slate-300 rounded-xl text-slate-900 text-xs sm:text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
+                />
+                <Building2 className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
+              </div>
+            </div>
           </div>
 
           <div className="flex items-center justify-between pt-1">
             {isSavedProfile ? (
               <span className="text-xs font-bold text-emerald-600 flex items-center gap-1">
-                <CheckCircle2 className="w-3.5 h-3.5" /> Saved
+                <CheckCircle2 className="w-3.5 h-3.5" /> Saved & Updated!
               </span>
             ) : (
-              <span className="text-[11px] text-slate-400">Used on receipts & reminders</span>
+              <span className="text-[11px] text-slate-400">Printed on PDF sales receipts & SMS reminders</span>
             )}
 
             <button

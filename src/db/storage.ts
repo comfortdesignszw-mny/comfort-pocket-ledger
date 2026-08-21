@@ -67,8 +67,11 @@ let debtorPaymentsCache: DebtorPayment[] = [];
 let stockItemsCache: StockItem[] = [];
 let vendorCache: Vendor | null = null;
 let settingsCache: AppSettings = {
-  businessName: "Tendai's Stall - Mbare Musika",
-  ownerName: "Tendai Moyo",
+  businessName: "My Market Enterprise",
+  ownerName: "Market Trader",
+  address: "",
+  city: "Harare",
+  phoneNumber: "",
   language: 'en',
   pinHash: null,
   isPinEnabled: false,
@@ -88,8 +91,11 @@ export function initDatabase(): void {
     } else {
       vendorCache = {
         id: 'vendor-1',
-        businessName: "Tendai's Stall - Mbare Musika",
-        ownerName: "Tendai Moyo",
+        businessName: "My Market Enterprise",
+        ownerName: "Market Trader",
+        address: "",
+        city: "Harare",
+        phoneNumber: "",
         createdAt: Date.now(),
       };
       localStorage.setItem(STORAGE_KEYS.VENDOR, JSON.stringify(vendorCache));
@@ -432,12 +438,21 @@ export function getVendor(): Vendor | null {
   return vendorCache;
 }
 
-export function updateVendor(businessName: string, ownerName: string): Vendor {
+export function updateVendor(
+  businessName: string,
+  ownerName: string,
+  address?: string,
+  city?: string,
+  phoneNumber?: string
+): Vendor {
   initDatabase();
   vendorCache = {
     id: vendorCache?.id || 'vendor-1',
     businessName: businessName.trim(),
     ownerName: ownerName.trim(),
+    address: address !== undefined ? address.trim() : vendorCache?.address,
+    city: city !== undefined ? city.trim() : vendorCache?.city,
+    phoneNumber: phoneNumber !== undefined ? phoneNumber.trim() : vendorCache?.phoneNumber,
     createdAt: vendorCache?.createdAt || Date.now(),
   };
   try {
@@ -445,7 +460,13 @@ export function updateVendor(businessName: string, ownerName: string): Vendor {
   } catch (e) {
     console.error('Vendor persist error:', e);
   }
-  updateAppSettings({ businessName, ownerName });
+  updateAppSettings({
+    businessName: vendorCache.businessName || '',
+    ownerName: vendorCache.ownerName || '',
+    address: vendorCache.address || '',
+    city: vendorCache.city || '',
+    phoneNumber: vendorCache.phoneNumber || '',
+  });
   return vendorCache;
 }
 

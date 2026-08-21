@@ -67,6 +67,10 @@ export interface Translations {
   businessProfile: string;
   businessName: string;
   ownerName: string;
+  businessAddress: string;
+  businessCity: string;
+  ownerPhone: string;
+  downloadReceipt: string;
   pinLock: string;
   pinLockDescription: string;
   language: string;
@@ -146,8 +150,12 @@ export const translations: Record<SupportedLanguage, Translations> = {
     lastRestocked: "Last Restocked",
     settings: "Settings",
     businessProfile: "Business Profile",
-    businessName: "Business Name (e.g. Tendai's Stall)",
+    businessName: "Business Name (e.g. My Market Stall)",
     ownerName: "Owner Name",
+    businessAddress: "Business Address / Location",
+    businessCity: "City / Town",
+    ownerPhone: "Owner Phone / WhatsApp",
+    downloadReceipt: "Download Receipt (PDF)",
     pinLock: "4-Digit PIN Security",
     pinLockDescription: "Protect your ledger when opening the app",
     language: "Language / Mutauro / Ulimi",
@@ -225,8 +233,12 @@ export const translations: Record<SupportedLanguage, Translations> = {
     lastRestocked: "Kupedzisira Kuwedzerwa",
     settings: "Zvirongwa (Settings)",
     businessProfile: "Tsananguro yeBhizimusi",
-    businessName: "Zita reMusika / Tuck Shop",
+    businessName: "Zita reBhizimusi / Tuck Shop",
     ownerName: "Zita reMuridzi",
+    businessAddress: "Kero yeBhizimusi / Nzvimbo",
+    businessCity: "Guta / Dhorobha (City)",
+    ownerPhone: "Nhamba dzeFoni / WhatsApp",
+    downloadReceipt: "Dhaunirodha Risiti (PDF)",
     pinLock: "Kiyi yePIN (4-Digits)",
     pinLockDescription: "Chengetedza bhuku rako nezita rakavanzika",
     language: "Mutauro (Language)",
@@ -306,6 +318,10 @@ export const translations: Record<SupportedLanguage, Translations> = {
     businessProfile: "Imininingwane Yebhizinisi",
     businessName: "Ibizo Lebhizinisi / Isiteji",
     ownerName: "Ibizo Lomnikazi",
+    businessAddress: "Ikheli Lebhizinisi / Indawo",
+    businessCity: "Idolobho (City / Town)",
+    ownerPhone: "Inombolo Yocingo / WhatsApp",
+    downloadReceipt: "Khipha Irisidi (PDF)",
     pinLock: "Ukukhiya Nge-PIN (4-Digits)",
     pinLockDescription: "Vikela amabhuku akho ngenombolo eyimfihlo",
     language: "Ulimi (Language)",

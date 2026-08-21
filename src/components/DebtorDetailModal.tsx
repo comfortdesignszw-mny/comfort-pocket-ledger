@@ -22,8 +22,9 @@ import {
   CheckCircle2,
   AlertCircle,
   MessageSquare,
+  FileText,
 } from 'lucide-react';
-import { DebtorWithBalance } from '../types';
+import { DebtorWithBalance, Transaction } from '../types';
 import {
   getDebtorHistory,
   recordDebtorPayment,
@@ -32,6 +33,7 @@ import {
   getAppSettings,
 } from '../db/storage';
 import { formatUsd, formatDate, formatTime, parseToCents } from '../utils/formatters';
+import { generateSaleReceiptPdf } from '../utils/receiptGenerator';
 import { Keypad } from './Keypad';
 import { Translations } from '../i18n/translations';
 
@@ -342,6 +344,30 @@ export const DebtorDetailModal: React.FC<DebtorDetailModalProps> = ({
                         {item.type === 'credit_sale' ? '+' : '-'}
                         {formatUsd(item.amountUsd)}
                       </div>
+
+                      {item.type === 'credit_sale' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const tx: Transaction = {
+                              id: item.id,
+                              type: 'sale',
+                              amountUsd: item.amountUsd,
+                              description: item.description,
+                              category: null,
+                              paymentMethod: 'credit',
+                              debtorId: debtor.id,
+                              notes: item.notes,
+                              createdAt: item.createdAt,
+                            };
+                            generateSaleReceiptPdf(tx, undefined, debtor);
+                          }}
+                          className="p-1 text-indigo-600 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 rounded-md transition-colors"
+                          title="Download Credit Sale Receipt (.PDF)"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                        </button>
+                      )}
 
                       {item.type === 'payment' && (
                         <button

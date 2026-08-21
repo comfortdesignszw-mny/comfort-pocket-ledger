@@ -179,7 +179,13 @@ export default function App() {
                 </h1>
               </div>
               <p className="text-[11px] text-indigo-100 font-medium truncate mt-0.5">
-                {settings.ownerName ? `${settings.ownerName} • Mbare Market` : "Tendai's Stall • Mbare Market"}
+                {[
+                  settings.ownerName,
+                  settings.address,
+                  settings.city || 'Harare',
+                ]
+                  .filter(Boolean)
+                  .join(' • ') || 'Offline Pocket Ledger'}
               </p>
             </div>
           </div>

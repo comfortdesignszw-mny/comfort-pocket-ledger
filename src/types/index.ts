@@ -35,6 +35,9 @@ export interface Vendor {
   id: string;
   businessName: string | null;
   ownerName: string | null;
+  address?: string | null;
+  city?: string | null;
+  phoneNumber?: string | null;
   createdAt: number;
 }
 
@@ -89,6 +92,9 @@ export type SupportedLanguage = 'en' | 'sn' | 'nd';
 export interface AppSettings {
   businessName: string;
   ownerName: string;
+  address?: string;
+  city?: string;
+  phoneNumber?: string;
   language: SupportedLanguage;
   pinHash: string | null;
   isPinEnabled: boolean;
