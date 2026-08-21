@@ -4,7 +4,7 @@
  * 
  * Home / Today Screen
  * The #1 primary screen: Instant launch with zero onboarding wall.
- * Big thumb-friendly "+ Record Sale" and "+ Record Expense" buttons.
+ * Big thumb-friendly "+ Record Sale", "Scan to Sell", and "+ Record Expense" buttons.
  * Large Today's running totals: Total sales, Total expenses, Net profit.
  */
 
@@ -21,16 +21,21 @@ import {
   Plus,
   Minus,
   Sparkles,
+  Camera,
+  Barcode,
+  Package,
 } from 'lucide-react';
 import {
   Transaction,
   TransactionType,
   DebtorWithBalance,
+  StockItem,
 } from '../types';
 import {
   getAllTransactions,
   getAllDebtors,
   deleteTransaction,
+  findStockItemByBarcode,
 } from '../db/storage';
 import {
   formatUsd,
@@ -40,10 +45,11 @@ import {
   getStartOfToday,
 } from '../utils/formatters';
 import { TransactionItem } from '../components/TransactionItem';
+import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
 import { Translations } from '../i18n/translations';
 
 interface HomeViewProps {
-  onOpenRecordModal: (type: TransactionType, editingTx?: Transaction | null) => void;
+  onOpenRecordModal: (type: TransactionType, editingTx?: Transaction | null, stockItem?: StockItem | null) => void;
   onNavigateToDebtors: () => void;
   t: Translations;
 }
@@ -54,7 +60,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   t,
 }) => {
   const [selectedDayOffset, setSelectedDayOffset] = useState<number>(0); // 0 = today, 1 = yesterday, etc.
-  const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+  const [isHomeScannerOpen, setIsHomeScannerOpen] = useState<boolean>(false);
 
   const allTransactions = getAllTransactions();
   const debtorsList = getAllDebtors();
@@ -93,7 +99,18 @@ export const HomeView: React.FC<HomeViewProps> = ({
   };
 
   const handleEdit = (tx: Transaction) => {
-    onOpenRecordModal(tx.type, tx);
+    onOpenRecordModal(tx.type, tx, null);
+  };
+
+  const handleHomeBarcodeScanned = (barcode: string) => {
+    const matchedStockItem = findStockItemByBarcode(barcode);
+    if (matchedStockItem) {
+      // Stock product found: open sale form preloaded with this stock item!
+      onOpenRecordModal('sale', null, matchedStockItem);
+    } else {
+      // Open sale modal with custom barcode note
+      onOpenRecordModal('sale', null, null);
+    }
   };
 
   const getDayTitle = () => {
@@ -192,26 +209,40 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
       </div>
 
-      {/* #1 ACTION: BIG VIBRANT BUTTONS WITH BORDER-B-8 3D EFFECT */}
-      <div className="grid grid-cols-2 gap-3 sm:gap-4" id="quick-action-buttons">
-        <button
-          type="button"
-          id="btn-record-sale-main"
-          onClick={() => onOpenRecordModal('sale')}
-          className="bg-emerald-500 hover:bg-emerald-600 active:bg-emerald-700 text-white rounded-3xl p-4 sm:p-5 shadow-xl flex flex-col sm:flex-row items-center justify-center gap-2 transition-transform active:scale-95 touch-manipulation border-b-6 sm:border-b-8 border-emerald-700 font-black text-base sm:text-lg uppercase tracking-tight"
-        >
-          <Plus className="w-6 h-6 stroke-[3]" />
-          <span>{t.recordSale}</span>
-        </button>
+      {/* #1 ACTION: QUICK SALE & EXPENSE BUTTONS + SCAN TO SELL */}
+      <div className="space-y-2.5" id="quick-action-buttons">
+        <div className="grid grid-cols-2 gap-3">
+          <button
+            type="button"
+            id="btn-record-sale-main"
+            onClick={() => onOpenRecordModal('sale', null, null)}
+            className="bg-emerald-500 hover:bg-emerald-600 active:bg-emerald-700 text-white rounded-3xl p-4 shadow-xl flex flex-col sm:flex-row items-center justify-center gap-2 transition-transform active:scale-95 touch-manipulation border-b-6 border-emerald-700 font-black text-base sm:text-lg uppercase tracking-tight"
+          >
+            <Plus className="w-6 h-6 stroke-[3]" />
+            <span>{t.recordSale}</span>
+          </button>
 
+          <button
+            type="button"
+            id="btn-record-expense-main"
+            onClick={() => onOpenRecordModal('expense', null, null)}
+            className="bg-rose-500 hover:bg-rose-600 active:bg-rose-700 text-white rounded-3xl p-4 shadow-xl flex flex-col sm:flex-row items-center justify-center gap-2 transition-transform active:scale-95 touch-manipulation border-b-6 border-rose-700 font-black text-base sm:text-lg uppercase tracking-tight"
+          >
+            <Minus className="w-6 h-6 stroke-[3]" />
+            <span>{t.recordExpense}</span>
+          </button>
+        </div>
+
+        {/* Scan to Sell Quick Button */}
         <button
           type="button"
-          id="btn-record-expense-main"
-          onClick={() => onOpenRecordModal('expense')}
-          className="bg-rose-500 hover:bg-rose-600 active:bg-rose-700 text-white rounded-3xl p-4 sm:p-5 shadow-xl flex flex-col sm:flex-row items-center justify-center gap-2 transition-transform active:scale-95 touch-manipulation border-b-6 sm:border-b-8 border-rose-700 font-black text-base sm:text-lg uppercase tracking-tight"
+          id="btn-scan-to-sell-main"
+          onClick={() => setIsHomeScannerOpen(true)}
+          className="w-full py-3 px-4 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-2xl shadow-md border-b-4 border-indigo-800 flex items-center justify-center gap-2 font-black text-sm uppercase tracking-wider transition-transform active:scale-98"
         >
-          <Minus className="w-6 h-6 stroke-[3]" />
-          <span>{t.recordExpense}</span>
+          <Camera className="w-4 h-4" />
+          <Barcode className="w-4 h-4" />
+          <span>{t.scanToSell}</span>
         </button>
       </div>
 
@@ -267,7 +298,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 {selectedDayOffset === 0 ? t.noTransactionsToday : 'No records for this day'}
               </p>
               <p className="text-xs text-slate-500 mt-0.5">
-                Tap the green button above to record your first sale!
+                Tap the green button above to record your first sale or scan a barcode!
               </p>
             </div>
           </div>
@@ -285,6 +316,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </div>
         )}
       </div>
+
+      {/* Home Camera Barcode Scanner for instant Scan to Sell */}
+      <BarcodeScannerModal
+        isOpen={isHomeScannerOpen}
+        onClose={() => setIsHomeScannerOpen(false)}
+        onScan={handleHomeBarcodeScanned}
+        title="Scan to Sell"
+        subtitle="Point camera at product to open sale with prefilled price & stock"
+      />
     </div>
   );
 };

@@ -375,12 +375,29 @@ export function getAllStockItems(): StockItem[] {
   return [...stockItemsCache];
 }
 
+export function findStockItemByBarcode(barcode: string): StockItem | undefined {
+  if (!barcode) return undefined;
+  initDatabase();
+  const clean = barcode.trim();
+  return stockItemsCache.find((s) => s.barcode && s.barcode.trim() === clean);
+}
+
+export function findStockItemById(id: string): StockItem | undefined {
+  if (!id) return undefined;
+  initDatabase();
+  return stockItemsCache.find((s) => s.id === id);
+}
+
 export function saveStockItem(item: Omit<StockItem, 'id'> & { id?: string }): StockItem {
   initDatabase();
   const id = item.id || `stock_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const newItem: StockItem = {
     ...item,
     id,
+    barcode: item.barcode?.trim() || null,
+    costPriceUsd: item.costPriceUsd !== undefined ? item.costPriceUsd : null,
+    sellingPriceUsd: item.sellingPriceUsd !== undefined ? item.sellingPriceUsd : null,
+    category: item.category || null,
     lastRestockedAt: item.lastRestockedAt || Date.now(),
   };
 
@@ -394,6 +411,50 @@ export function saveStockItem(item: Omit<StockItem, 'id'> & { id?: string }): St
   persistStock();
   notifySubscribers();
   return newItem;
+}
+
+export function restockStockItem(
+  id: string,
+  quantityToAdd: number,
+  costPriceUsd?: number | null,
+  sellingPriceUsd?: number | null
+): StockItem | undefined {
+  initDatabase();
+  const item = stockItemsCache.find((s) => s.id === id);
+  if (!item) return undefined;
+
+  const currentQty = item.quantityOnHand || 0;
+  const updatedItem: StockItem = {
+    ...item,
+    quantityOnHand: Math.max(0, currentQty + quantityToAdd),
+    costPriceUsd: costPriceUsd !== undefined ? costPriceUsd : item.costPriceUsd,
+    sellingPriceUsd: sellingPriceUsd !== undefined ? sellingPriceUsd : item.sellingPriceUsd,
+    lastRestockedAt: Date.now(),
+  };
+
+  const idx = stockItemsCache.findIndex((s) => s.id === id);
+  stockItemsCache[idx] = updatedItem;
+  persistStock();
+  notifySubscribers();
+  return updatedItem;
+}
+
+export function decrementStockQuantity(id: string, quantitySold: number): StockItem | undefined {
+  initDatabase();
+  const item = stockItemsCache.find((s) => s.id === id);
+  if (!item) return undefined;
+
+  const currentQty = item.quantityOnHand || 0;
+  const updatedItem: StockItem = {
+    ...item,
+    quantityOnHand: Math.max(0, currentQty - quantitySold),
+  };
+
+  const idx = stockItemsCache.findIndex((s) => s.id === id);
+  stockItemsCache[idx] = updatedItem;
+  persistStock();
+  notifySubscribers();
+  return updatedItem;
 }
 
 export function deleteStockItem(id: string): boolean {
@@ -750,10 +811,50 @@ function seedInitialStarterData() {
   // Repayment from Baba Tinashe
   recordDebtorPayment(d2.id, 200, 'Gave $2 cash after morning kombi trip', now - 5 * 3600000);
 
-  // Initial stock items
-  saveStockItem({ name: 'Cooking Oil 2L', unit: 'bottles', quantityOnHand: 14 });
-  saveStockItem({ name: 'Tomatoes (Crate)', unit: 'crates', quantityOnHand: 3 });
-  saveStockItem({ name: 'Sugar 2kg', unit: 'packets', quantityOnHand: 20 });
-  saveStockItem({ name: 'Eggs (30-egg crate)', unit: 'crates', quantityOnHand: 6 });
-  saveStockItem({ name: 'Econet Airtime $1', unit: 'cards', quantityOnHand: 45 });
+  // Initial stock items with standard barcodes & prices
+  saveStockItem({
+    name: 'Cooking Oil 2L (Pure Drop)',
+    barcode: '600100000001',
+    unit: 'bottles',
+    category: 'Stock/Restock',
+    costPriceUsd: 380,
+    sellingPriceUsd: 450,
+    quantityOnHand: 14,
+  });
+  saveStockItem({
+    name: 'Tomatoes (Wooden Crate)',
+    barcode: '600100000002',
+    unit: 'crates',
+    category: 'Stock/Restock',
+    costPriceUsd: 1500,
+    sellingPriceUsd: 2000,
+    quantityOnHand: 3,
+  });
+  saveStockItem({
+    name: 'Sugar 2kg (Gold Star)',
+    barcode: '600100000003',
+    unit: 'packets',
+    category: 'Stock/Restock',
+    costPriceUsd: 210,
+    sellingPriceUsd: 260,
+    quantityOnHand: 20,
+  });
+  saveStockItem({
+    name: 'Eggs (30-egg crate)',
+    barcode: '600100000004',
+    unit: 'crates',
+    category: 'Stock/Restock',
+    costPriceUsd: 380,
+    sellingPriceUsd: 450,
+    quantityOnHand: 6,
+  });
+  saveStockItem({
+    name: 'Econet Airtime $1 USD',
+    barcode: '600100000005',
+    unit: 'cards',
+    category: 'Airtime/Data',
+    costPriceUsd: 90,
+    sellingPriceUsd: 100,
+    quantityOnHand: 45,
+  });
 }

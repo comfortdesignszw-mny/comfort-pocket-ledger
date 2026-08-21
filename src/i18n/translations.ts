@@ -90,6 +90,19 @@ export interface Translations {
   offlineNotice: string;
   remindViaSms: string;
   repaymentSuccess: string;
+  scanBarcode: string;
+  scanToSell: string;
+  barcode: string;
+  barcodeScanner: string;
+  scanPrompt: string;
+  productFound: string;
+  productNotFound: string;
+  autoRestock: string;
+  restockQuantity: string;
+  costPrice: string;
+  sellingPrice: string;
+  currentStock: string;
+  newStockTotal: string;
 }
 
 export const translations: Record<SupportedLanguage, Translations> = {
@@ -175,6 +188,19 @@ export const translations: Record<SupportedLanguage, Translations> = {
     offlineNotice: "100% Offline • Zero Data Needed",
     remindViaSms: "SMS / WhatsApp Reminder",
     repaymentSuccess: "Repayment logged successfully!",
+    scanBarcode: "Scan Barcode",
+    scanToSell: "Scan to Sell",
+    barcode: "Barcode",
+    barcodeScanner: "Camera Barcode Scanner",
+    scanPrompt: "Point camera at item barcode or QR code",
+    productFound: "Product recognized in stock!",
+    productNotFound: "New barcode scanned",
+    autoRestock: "Auto-Restock & Calculate Quantity",
+    restockQuantity: "Quantity to Add",
+    costPrice: "Cost Price (Wholesale)",
+    sellingPrice: "Selling Price",
+    currentStock: "Current Stock",
+    newStockTotal: "Calculated New Total",
   },
   sn: {
     appName: "Bhuku Rangu reMari",
@@ -258,6 +284,19 @@ export const translations: Record<SupportedLanguage, Translations> = {
     offlineNotice: "Inoshanda Pasina Data • 100% Offline",
     remindViaSms: "Chiziviso cheSMS / WhatsApp",
     repaymentSuccess: "Kudzoswa kwemari kwanyorwa zvakanaka!",
+    scanBarcode: "Skena Barcode",
+    scanToSell: "Skena Kutengesa",
+    barcode: "Barcode",
+    barcodeScanner: "Skena neKhamera",
+    scanPrompt: "Tarisa khamera pa barcode yechigadzirwa",
+    productFound: "Chigadzirwa chawanikwa muzvitoro!",
+    productNotFound: "Barcode itsva yaskenwa",
+    autoRestock: "Wedzera Chitoro neKuverenga Huwandu",
+    restockQuantity: "Huwandu huri Kuwedzerwa",
+    costPrice: "Mutengo weWholesale (Cost)",
+    sellingPrice: "Mutengo Wekutengesa",
+    currentStock: "Zviripo Parizvino",
+    newStockTotal: "Huwandu Hwazova Zvese",
   },
   nd: {
     appName: "Ibhuku Lemali Esikhwameni",
@@ -341,5 +380,18 @@ export const translations: Record<SupportedLanguage, Translations> = {
     offlineNotice: "Isebenza Ngaphandle Kwe-inthanethi • 100% Offline",
     remindViaSms: "Umlayezo we-SMS / WhatsApp",
     repaymentSuccess: "Imali ebuyisiweyo irekhodiwe kuhle!",
+    scanBarcode: "Skena i-Barcode",
+    scanToSell: "Skena Uthengise",
+    barcode: "I-Barcode",
+    barcodeScanner: "Isithombe se-Barcode",
+    scanPrompt: "Khomba ikhamera ku-barcode yempahla",
+    productFound: "Impahla itholakele esitokweni!",
+    productNotFound: "I-barcode entsha iskeniwe",
+    autoRestock: "Faka Impahla & Bala Inani",
+    restockQuantity: "Inani Elongezwayo",
+    costPrice: "Intengo ye-Wholesale (Cost)",
+    sellingPrice: "Intengo Yokuthengisa",
+    currentStock: "Impahla Ekhona",
+    newStockTotal: "Inani Elitsha Elipheleleyo",
   }
 };

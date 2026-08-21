@@ -51,6 +51,9 @@ export interface Transaction {
   paymentMethod: PaymentMethod;
   /** Foreign key to Debtors table. Only present if paymentMethod === 'credit' */
   debtorId?: string | null;
+  stockItemId?: string | null;
+  quantitySold?: number | null;
+  unitPriceUsd?: number | null;
   createdAt: number; // Unix timestamp ms
   notes?: string | null;
 }
@@ -74,9 +77,13 @@ export interface DebtorPayment {
 export interface StockItem {
   id: string;
   name: string;
-  unit: string; // e.g., "kg", "crate", "item", "litre", "packet", "bundle"
+  barcode?: string | null;
+  unit: string; // e.g., "kg", "crate", "item", "litre", "packet", "bundle", "bottle"
+  costPriceUsd?: number | null; // Cost price in integer cents
+  sellingPriceUsd?: number | null; // Default selling price in integer cents
   quantityOnHand?: number | null;
   lastRestockedAt?: number | null;
+  category?: string | null;
 }
 
 export interface DebtorWithBalance extends Debtor {

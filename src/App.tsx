@@ -26,6 +26,7 @@ import {
   Transaction,
   TransactionType,
   SupportedLanguage,
+  StockItem,
 } from './types';
 import {
   initDatabase,
@@ -83,6 +84,7 @@ export default function App() {
   const [isRecordModalOpen, setIsRecordModalOpen] = useState<boolean>(false);
   const [recordModalType, setRecordModalType] = useState<TransactionType>('sale');
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+  const [selectedStockItem, setSelectedStockItem] = useState<StockItem | null>(null);
   
   // App frame view mode (Mobile Phone Frame vs Full Canvas)
   const [isPhoneFrame, setIsPhoneFrame] = useState<boolean>(true);
@@ -100,9 +102,14 @@ export default function App() {
     updateAppSettings({ language: lang });
   };
 
-  const handleOpenRecordModal = (type: TransactionType, editing?: Transaction | null) => {
+  const handleOpenRecordModal = (
+    type: TransactionType,
+    editing?: Transaction | null,
+    stockItem?: StockItem | null
+  ) => {
     setRecordModalType(type);
     setEditingTx(editing || null);
+    setSelectedStockItem(stockItem || null);
     setIsRecordModalOpen(true);
   };
 
@@ -252,7 +259,12 @@ export default function App() {
 
           {activeTab === 'summary' && <SummaryView t={t} />}
 
-          {activeTab === 'stock' && <StockView t={t} />}
+          {activeTab === 'stock' && (
+            <StockView
+              t={t}
+              onOpenSaleWithItem={(item) => handleOpenRecordModal('sale', null, item)}
+            />
+          )}
 
           {activeTab === 'settings' && (
             <SettingsView
@@ -395,8 +407,10 @@ export default function App() {
             onClose={() => {
               setIsRecordModalOpen(false);
               setEditingTx(null);
+              setSelectedStockItem(null);
             }}
             initialType={recordModalType}
+            initialStockItem={selectedStockItem}
             editingTransaction={editingTx}
             t={t}
             onSuccess={(saved) => {
