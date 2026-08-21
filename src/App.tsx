@@ -43,13 +43,31 @@ import { StockView } from './views/StockView';
 import { SettingsView } from './views/SettingsView';
 import { RecordTransactionModal } from './components/RecordTransactionModal';
 import { PinLockModal } from './components/PinLockModal';
+import { PwaInstallBanner } from './components/PwaInstallBanner';
 
 type ActiveTab = 'home' | 'debtors' | 'summary' | 'stock' | 'settings';
 
 export default function App() {
-  // Initialize local database on boot
+  // Initialize local database on boot and handle PWA shortcuts
   useEffect(() => {
     initDatabase();
+
+    // Check PWA launch shortcuts (e.g. /?action=sale or /?tab=debtors)
+    const params = new URLSearchParams(window.location.search);
+    const action = params.get('action');
+    const tab = params.get('tab');
+
+    if (action === 'sale') {
+      setRecordModalType('sale');
+      setIsRecordModalOpen(true);
+    } else if (action === 'expense') {
+      setRecordModalType('expense');
+      setIsRecordModalOpen(true);
+    }
+
+    if (tab && ['home', 'debtors', 'summary', 'stock', 'settings'].includes(tab)) {
+      setActiveTab(tab as ActiveTab);
+    }
   }, []);
 
   // Reactively subscribe to all database mutations
@@ -202,6 +220,9 @@ export default function App() {
             )}
           </div>
         </header>
+
+        {/* PWA 1-Tap Mobile Install Banner */}
+        <PwaInstallBanner />
 
         {/* Global Toast Alert */}
         {toastMessage && (

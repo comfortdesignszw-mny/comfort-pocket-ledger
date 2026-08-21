@@ -25,6 +25,9 @@ import {
   AlertTriangle,
   ShieldCheck,
   Smartphone,
+  Share,
+  WifiOff,
+  Sparkles,
 } from 'lucide-react';
 import { AppSettings, SupportedLanguage } from '../types';
 import {
@@ -40,6 +43,7 @@ import {
 } from '../db/storage';
 import { hashPin } from '../utils/formatters';
 import { Translations } from '../i18n/translations';
+import { usePwaInstall } from '../hooks/usePwaInstall';
 
 interface SettingsViewProps {
   t: Translations;
@@ -53,6 +57,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onLanguageChange,
 }) => {
   const settings = getAppSettings();
+  const { isInstallable, isInstalled, isIOS, promptInstall } = usePwaInstall();
+  const [showIosGuide, setShowIosGuide] = useState(false);
   const [businessName, setBusinessName] = useState(settings.businessName || '');
   const [ownerName, setOwnerName] = useState(settings.ownerName || '');
   const [isSavedProfile, setIsSavedProfile] = useState(false);
@@ -215,6 +221,138 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </div>
         </form>
       </div>
+
+      {/* PWA Native App Installation Section */}
+      <div className="bg-gradient-to-br from-indigo-900 to-indigo-950 p-4 sm:p-5 rounded-3xl text-white shadow-md space-y-3.5 border border-indigo-700/80" id="pwa-install-card">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-2xl bg-indigo-500/30 border border-indigo-400/40 text-amber-300 flex items-center justify-center font-bold">
+              <Smartphone className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="font-black text-sm text-white">Native App Installation (PWA)</h3>
+              <p className="text-[11px] text-indigo-200">Run Comfort Ledger like a native phone app</p>
+            </div>
+          </div>
+
+          {isInstalled ? (
+            <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-black uppercase tracking-wider flex items-center gap-1">
+              <CheckCircle2 className="w-3 h-3" /> Installed
+            </span>
+          ) : (
+            <span className="px-2.5 py-1 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-black uppercase tracking-wider">
+              Ready to Install
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-3 gap-2 text-center text-[10px] py-1 border-y border-indigo-800/80">
+          <div className="p-1.5 rounded-xl bg-indigo-800/40">
+            <WifiOff className="w-3.5 h-3.5 mx-auto mb-1 text-emerald-400" />
+            <span className="font-bold text-slate-100 block">100% Offline</span>
+            <span className="text-indigo-300 text-[9px]">Zero data used</span>
+          </div>
+          <div className="p-1.5 rounded-xl bg-indigo-800/40">
+            <Sparkles className="w-3.5 h-3.5 mx-auto mb-1 text-amber-400" />
+            <span className="font-bold text-slate-100 block">1-Tap Launch</span>
+            <span className="text-indigo-300 text-[9px]">Home screen</span>
+          </div>
+          <div className="p-1.5 rounded-xl bg-indigo-800/40">
+            <ShieldCheck className="w-3.5 h-3.5 mx-auto mb-1 text-blue-400" />
+            <span className="font-bold text-slate-100 block">On-Device</span>
+            <span className="text-indigo-300 text-[9px]">Private & safe</span>
+          </div>
+        </div>
+
+        {isInstalled ? (
+          <div className="p-3 bg-emerald-500/15 border border-emerald-500/30 rounded-2xl flex items-center gap-2 text-xs text-emerald-200">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>Comfort Ledger is active in standalone mode with offline cache enabled.</span>
+          </div>
+        ) : (
+          <div className="space-y-2">
+            <button
+              type="button"
+              id="install-pwa-settings-btn"
+              onClick={async () => {
+                if (isIOS) {
+                  setShowIosGuide(true);
+                } else if (isInstallable) {
+                  await promptInstall();
+                } else {
+                  setShowIosGuide(true);
+                }
+              }}
+              className="w-full py-3 px-4 bg-emerald-500 hover:bg-emerald-600 active:bg-emerald-700 text-white rounded-2xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-sm border-b-2 border-emerald-700 active:translate-y-0.5 transition-all"
+            >
+              <Download className="w-4 h-4 stroke-[2.5]" />
+              <span>{isInstallable ? 'Install Native App Now' : isIOS ? 'How to Install on iPhone' : 'Install on Device'}</span>
+            </button>
+            <p className="text-[10px] text-indigo-300 text-center">
+              Installs without app stores • Instant launch • No background data usage
+            </p>
+          </div>
+        )}
+      </div>
+
+      {/* iOS Installation Guide Modal from Settings */}
+      {showIosGuide && (
+        <div
+          className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+          id="ios-settings-guide-modal"
+        >
+          <div className="bg-white w-full max-w-sm rounded-3xl p-5 border border-slate-200 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <div className="w-9 h-9 rounded-2xl bg-indigo-100 text-indigo-700 flex items-center justify-center font-bold">
+                  <Smartphone className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-black text-slate-900 text-sm">Add to Home Screen</h3>
+                  <p className="text-[11px] text-slate-500">Fast installation in Safari & Chrome</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowIosGuide(false)}
+                className="p-1 text-slate-400 hover:text-slate-600 rounded-lg"
+              >
+                <Trash2 className="w-4 h-4 hidden" />
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-3 bg-slate-50 p-3.5 rounded-2xl border border-slate-200 text-xs text-slate-700">
+              <div className="flex items-start gap-2.5">
+                <span className="w-5 h-5 rounded-full bg-indigo-600 text-white font-black text-[11px] flex items-center justify-center shrink-0 mt-0.5">
+                  1
+                </span>
+                <div>
+                  Tap the browser menu / <strong className="text-indigo-900">Share</strong> button (
+                  <Share className="w-3.5 h-3.5 inline text-blue-600 -mt-0.5" />).
+                </div>
+              </div>
+
+              <div className="flex items-start gap-2.5">
+                <span className="w-5 h-5 rounded-full bg-indigo-600 text-white font-black text-[11px] flex items-center justify-center shrink-0 mt-0.5">
+                  2
+                </span>
+                <div>
+                  Select <strong className="text-indigo-900">"Add to Home Screen"</strong> or <strong className="text-indigo-900">"Install App"</strong>.
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowIosGuide(false)}
+              className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs uppercase tracking-wider rounded-2xl transition-colors shadow-sm"
+            >
+              Got it
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Language Selector */}
       <div className="bg-white p-4 rounded-3xl border border-slate-200 shadow-2xs space-y-3" id="language-card">

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" width="192" height="192">
+  <defs>
+    <linearGradient id="bgGrad192" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4338ca"/>
+      <stop offset="50%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#3730a3"/>
+    </linearGradient>
+    <linearGradient id="goldGrad192" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="50%" stop-color="#fbbf24"/>
+      <stop offset="100%" stop-color="#f59e0b"/>
+    </linearGradient>
+    <linearGradient id="emeraldGrad192" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#059669"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="192" height="192" rx="48" fill="url(#bgGrad192)"/>
+  <rect x="8" y="8" width="176" height="176" rx="40" fill="none" stroke="#818cf8" stroke-width="2" stroke-opacity="0.4"/>
+
+  <!-- Ledger Cover -->
+  <rect x="42" y="34" width="108" height="124" rx="14" fill="#ffffff" />
+  <!-- Spine -->
+  <path d="M 42 34 H 60 V 158 H 42 C 34 158 28 152 28 144 V 48 C 28 40 34 34 42 34 Z" fill="#312e81"/>
+  <!-- Gold Stitch -->
+  <line x1="60" y1="38" x2="60" y2="154" stroke="url(#goldGrad192)" stroke-width="2.5" stroke-dasharray="6 4" stroke-linecap="round"/>
+
+  <!-- Bookmark Ribbon -->
+  <path d="M 80 34 V 78 L 90 68 L 100 78 V 34 Z" fill="url(#emeraldGrad192)"/>
+
+  <!-- Dollar Emblem -->
+  <circle cx="102" cy="104" r="26" fill="url(#goldGrad192)" />
+  <circle cx="102" cy="104" r="21" fill="none" stroke="#78350f" stroke-width="2" stroke-opacity="0.4" />
+  <text x="102" y="115" font-family="system-ui, -apple-system, sans-serif" font-size="30" font-weight="900" text-anchor="middle" fill="#78350f">$</text>
+</svg>
