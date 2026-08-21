@@ -1,0 +1,97 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ * 
+ * Domain models for Comfort Pocket Ledger (Zimbabwe Informal Sector Bookkeeping)
+ * Note on schema decisions:
+ * 1. All monetary amounts are stored as INTEGER CENTS (e.g., $1.50 = 150 cents)
+ *    to prevent IEEE 754 floating-point rounding errors in financial ledger calculations.
+ * 2. Debtor balances are strictly COMPUTED from (sum of credit sales - sum of repayments),
+ *    never stored as a static balance field, eliminating drift bugs.
+ */
+
+export type TransactionType = 'sale' | 'expense';
+
+export type PaymentMethod = 'cash' | 'ecocash' | 'credit';
+
+export type ExpenseCategory = 
+  | 'Stock/Restock'
+  | 'Transport'
+  | 'Rent/Stall fee'
+  | 'Airtime/Data'
+  | 'Food'
+  | 'Other';
+
+export const EXPENSE_CATEGORIES: ExpenseCategory[] = [
+  'Stock/Restock',
+  'Transport',
+  'Rent/Stall fee',
+  'Airtime/Data',
+  'Food',
+  'Other',
+];
+
+export interface Vendor {
+  id: string;
+  businessName: string | null;
+  ownerName: string | null;
+  createdAt: number;
+}
+
+export interface Transaction {
+  id: string;
+  type: TransactionType;
+  /** Amount in integer USD cents (e.g. $4.50 is 450) */
+  amountUsd: number;
+  description?: string | null;
+  category?: ExpenseCategory | string | null;
+  paymentMethod: PaymentMethod;
+  /** Foreign key to Debtors table. Only present if paymentMethod === 'credit' */
+  debtorId?: string | null;
+  createdAt: number; // Unix timestamp ms
+  notes?: string | null;
+}
+
+export interface Debtor {
+  id: string;
+  name: string;
+  phoneNumber?: string | null;
+  createdAt: number; // Unix timestamp ms
+}
+
+export interface DebtorPayment {
+  id: string;
+  debtorId: string;
+  /** Amount in integer USD cents */
+  amountUsd: number;
+  createdAt: number; // Unix timestamp ms
+  notes?: string | null;
+}
+
+export interface StockItem {
+  id: string;
+  name: string;
+  unit: string; // e.g., "kg", "crate", "item", "litre", "packet", "bundle"
+  quantityOnHand?: number | null;
+  lastRestockedAt?: number | null;
+}
+
+export interface DebtorWithBalance extends Debtor {
+  /** Computed as: sum(credit sales) - sum(payments) in cents */
+  balanceCents: number;
+  totalCreditCents: number;
+  totalPaidCents: number;
+  lastActivityAt: number;
+}
+
+export type SupportedLanguage = 'en' | 'sn' | 'nd';
+
+export interface AppSettings {
+  businessName: string;
+  ownerName: string;
+  language: SupportedLanguage;
+  pinHash: string | null;
+  isPinEnabled: boolean;
+  currencySymbol: string;
+  themeMode: 'light' | 'dark';
+}

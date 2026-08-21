@@ -1,0 +1,6 @@
+{
+  "name": "Comfort Pocket Ledger",
+  "description": "Offline-first mobile bookkeeping app for informal-sector vendors and traders in Zimbabwe. Record sales, expenses, and debtor credit with zero internet connection.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

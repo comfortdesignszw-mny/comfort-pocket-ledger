@@ -1,0 +1,329 @@
+/**
+ * @license
+ * SPDX-License-Identifier: Apache-2.0
+ * 
+ * Localization scaffolding for English, ChiShona, and isiNdebele
+ * ARB-style structure for Comfort Pocket Ledger
+ */
+
+import { SupportedLanguage } from '../types';
+
+export interface Translations {
+  appName: string;
+  tagline: string;
+  today: string;
+  yesterday: string;
+  recordSale: string;
+  recordExpense: string;
+  totalSales: string;
+  totalExpenses: string;
+  netProfit: string;
+  netLoss: string;
+  todayTransactions: string;
+  noTransactionsToday: string;
+  noTransactionsRecorded: string;
+  cash: string;
+  ecocash: string;
+  onCredit: string;
+  paymentMethod: string;
+  category: string;
+  description: string;
+  descriptionOptional: string;
+  amount: string;
+  save: string;
+  cancel: string;
+  delete: string;
+  edit: string;
+  confirmDelete: string;
+  debtors: string;
+  debtor: string;
+  outstandingCredit: string;
+  recordPayment: string;
+  paymentHistory: string;
+  currentBalance: string;
+  whoOwesYou: string;
+  searchDebtor: string;
+  addNewDebtor: string;
+  debtorName: string;
+  phoneNumberOptional: string;
+  noDebtorsFound: string;
+  weeklyMonthlySummary: string;
+  summary: string;
+  thisWeek: string;
+  thisMonth: string;
+  last7Days: string;
+  last30Days: string;
+  customRange: string;
+  profit: string;
+  loss: string;
+  totalCreditOwed: string;
+  stockTracker: string;
+  stock: string;
+  addItem: string;
+  quantityOnHand: string;
+  unit: string;
+  lastRestocked: string;
+  settings: string;
+  businessProfile: string;
+  businessName: string;
+  ownerName: string;
+  pinLock: string;
+  pinLockDescription: string;
+  language: string;
+  exportData: string;
+  exportDataDescription: string;
+  exportCsv: string;
+  exportJson: string;
+  seedSampleData: string;
+  seedDataDescription: string;
+  clearAllData: string;
+  quickTags: string;
+  enterPin: string;
+  setNewPin: string;
+  pinIncorrect: string;
+  unlockApp: string;
+  backupSuccess: string;
+  offlineNotice: string;
+  remindViaSms: string;
+  repaymentSuccess: string;
+}
+
+export const translations: Record<SupportedLanguage, Translations> = {
+  en: {
+    appName: "Comfort Pocket Ledger",
+    tagline: "Offline Bookkeeper for Market Vendors",
+    today: "Today",
+    yesterday: "Yesterday",
+    recordSale: "+ Record Sale",
+    recordExpense: "+ Record Expense",
+    totalSales: "Total Sales",
+    totalExpenses: "Total Expenses",
+    netProfit: "Today's Profit",
+    netLoss: "Today's Loss",
+    todayTransactions: "Today's Transactions",
+    noTransactionsToday: "No transactions recorded for today yet.",
+    noTransactionsRecorded: "No transactions found.",
+    cash: "Cash (USD)",
+    ecocash: "EcoCash",
+    onCredit: "On Credit",
+    paymentMethod: "Payment Method",
+    category: "Expense Category",
+    description: "Item / Note",
+    descriptionOptional: "What did you sell? (Optional)",
+    amount: "Amount",
+    save: "Save",
+    cancel: "Cancel",
+    delete: "Delete",
+    edit: "Edit",
+    confirmDelete: "Are you sure you want to delete this record?",
+    debtors: "Debtors (Credit)",
+    debtor: "Debtor",
+    outstandingCredit: "Total Money Owed to You",
+    recordPayment: "+ Record Payment",
+    paymentHistory: "Credit & Payment History",
+    currentBalance: "Current Balance Owed",
+    whoOwesYou: "Who Owes You Money",
+    searchDebtor: "Search by customer name...",
+    addNewDebtor: "Add New Customer",
+    debtorName: "Customer Name",
+    phoneNumberOptional: "Phone Number (Optional)",
+    noDebtorsFound: "No credit customers found.",
+    weeklyMonthlySummary: "Weekly & Monthly Summary",
+    summary: "Summary",
+    thisWeek: "This Week",
+    thisMonth: "This Month",
+    last7Days: "Last 7 Days",
+    last30Days: "Last 30 Days",
+    customRange: "Custom Range",
+    profit: "Net Profit",
+    loss: "Net Loss",
+    totalCreditOwed: "Total Credit Owed",
+    stockTracker: "Stock Tracker",
+    stock: "Stock",
+    addItem: "Add Stock Item",
+    quantityOnHand: "In Stock",
+    unit: "Unit (e.g. crate, kg, packet)",
+    lastRestocked: "Last Restocked",
+    settings: "Settings",
+    businessProfile: "Business Profile",
+    businessName: "Business Name (e.g. Tendai's Stall)",
+    ownerName: "Owner Name",
+    pinLock: "4-Digit PIN Security",
+    pinLockDescription: "Protect your ledger when opening the app",
+    language: "Language / Mutauro / Ulimi",
+    exportData: "Backup & Export Data",
+    exportDataDescription: "Save a copy of your records offline to CSV or share file",
+    exportCsv: "Export CSV (Excel)",
+    exportJson: "Backup Full Database (JSON)",
+    seedSampleData: "Load Market Demo Data",
+    seedDataDescription: "Seed realistic market sales, credit customers & expenses",
+    clearAllData: "Reset All Ledger Data",
+    quickTags: "Quick items",
+    enterPin: "Enter 4-digit PIN",
+    setNewPin: "Set 4-digit PIN",
+    pinIncorrect: "Incorrect PIN. Try again.",
+    unlockApp: "Unlock Ledger",
+    backupSuccess: "Backup file generated and downloaded successfully!",
+    offlineNotice: "100% Offline • Zero Data Needed",
+    remindViaSms: "SMS / WhatsApp Reminder",
+    repaymentSuccess: "Repayment logged successfully!",
+  },
+  sn: {
+    appName: "Bhuku Rangu reMari",
+    tagline: "Kunyora Mari Yebhizimusi Pasina Data",
+    today: "Nhasi",
+    yesterday: "Nezuro",
+    recordSale: "+ Nyora Zvatengeswa",
+    recordExpense: "+ Nyora Zvashandiswa",
+    totalSales: "Mari Yapinda (Sales)",
+    totalExpenses: "Mari Yabuda (Expenses)",
+    netProfit: "Pundutso Yanhasi (Profit)",
+    netLoss: "Kurasikirwa (Loss)",
+    todayTransactions: "Zvinyorwa Zvanhasi",
+    noTransactionsToday: "Hapasati panyorwa mari yanhasi.",
+    noTransactionsRecorded: "Hapana zvinyorwa zvawanikwa.",
+    cash: "Mari Yechioko (USD)",
+    ecocash: "EcoCash",
+    onCredit: "Zvikwereti (Chikwereti)",
+    paymentMethod: "Mabhadharirwo",
+    category: "Mhando yeMari Yabuda",
+    description: "Zvatengeswa / Tsananguro",
+    descriptionOptional: "Matengesei? (Hazvisi zvemanikidzo)",
+    amount: "Huwandu hweMari",
+    save: "Chengetedza",
+    cancel: "Kanzura",
+    delete: "Dzima",
+    edit: "Gadzirisa",
+    confirmDelete: "Une chokwadi chekudzima chinyorwa ichi?",
+    debtors: "Vanokwereta",
+    debtor: "Munhu Anokwereta",
+    outstandingCredit: "Mari Yese Yezvikwereti",
+    recordPayment: "+ Nyora Mari Yadzoswa",
+    paymentHistory: "Nhoroondo yeZvikwereti neKubhadhara",
+    currentBalance: "Mari Yaanenge Achiri Kusara Nayo",
+    whoOwesYou: "Vanhu Vakakwereta Mari",
+    searchDebtor: "Tsvaga zita remutengi...",
+    addNewDebtor: "Isa Mutengi Mutsva",
+    debtorName: "Zita reMutengi",
+    phoneNumberOptional: "Nhamba dzeFoni (Hazvisi zvemanikidzo)",
+    noDebtorsFound: "Hapana vanhu vakakwereta parizvino.",
+    weeklyMonthlySummary: "Pfupiso yeVhiki neMwedzi",
+    summary: "Pfupiso",
+    thisWeek: "Vhiki Rino",
+    thisMonth: "Mwedzi Uno",
+    last7Days: "Mazuva 7 Apfuura",
+    last30Days: "Mazuva 30 Apfuura",
+    customRange: "Mazuva Ekusarudza",
+    profit: "Pundutso (Profit)",
+    loss: "Kurasikirwa (Loss)",
+    totalCreditOwed: "Zvikwereti Zviri Kunze",
+    stockTracker: "Zvitoro / Zvigadzirwa",
+    stock: "Zviripo",
+    addItem: "Isa Chigadzirwa Chitsva",
+    quantityOnHand: "Zvasara Muzvitoro",
+    unit: "Chipimiso (semuenzaniso: crate, kg, packet)",
+    lastRestocked: "Kupedzisira Kuwedzerwa",
+    settings: "Zvirongwa (Settings)",
+    businessProfile: "Tsananguro yeBhizimusi",
+    businessName: "Zita reMusika / Tuck Shop",
+    ownerName: "Zita reMuridzi",
+    pinLock: "Kiyi yePIN (4-Digits)",
+    pinLockDescription: "Chengetedza bhuku rako nezita rakavanzika",
+    language: "Mutauro (Language)",
+    exportData: "Kudhaunirodha Zvinyorwa (Backup)",
+    exportDataDescription: "Chengetedza kopi yezvinyorwa zvako pa foni",
+    exportCsv: "Buritsa CSV (Excel)",
+    exportJson: "Kopi Yakazara (JSON)",
+    seedSampleData: "Isa Mienzaniso yeMusika (Demo)",
+    seedDataDescription: "Isa zvinyorwa zvemuenzaniso zvemusika",
+    clearAllData: "Dzima Zvese Zvirimo",
+    quickTags: "Zvinowanzo tengeswa",
+    enterPin: "Isa PIN yako",
+    setNewPin: "Gadzira PIN itsva",
+    pinIncorrect: "PIN haisi iyo. Edza zvakare.",
+    unlockApp: "Vhura Bhuku",
+    backupSuccess: "Kopi yezvinyorwa yachengetwa zvakanaka!",
+    offlineNotice: "Inoshanda Pasina Data • 100% Offline",
+    remindViaSms: "Chiziviso cheSMS / WhatsApp",
+    repaymentSuccess: "Kudzoswa kwemari kwanyorwa zvakanaka!",
+  },
+  nd: {
+    appName: "Ibhuku Lemali Esikhwameni",
+    tagline: "Ukugcinwa Kwamabhuku Kwezentengiselwano Ngaphandle Kwedatha",
+    today: "Lamuhla",
+    yesterday: "Izolo",
+    recordSale: "+ Bhala Okuthengisiweyo",
+    recordExpense: "+ Bhala Okuchithiweyo",
+    totalSales: "Imali Engenileyo (Sales)",
+    totalExpenses: "Imali Ephumileyo (Expenses)",
+    netProfit: "Inzuzo Yalamuhla (Profit)",
+    netLoss: "Ilahleko (Loss)",
+    todayTransactions: "Okurekhodiweyo Lamuhla",
+    noTransactionsToday: "Akukarekhodwa lutho lamuhla.",
+    noTransactionsRecorded: "Akukho okutholakeleyo.",
+    cash: "Imali Yesandla (USD)",
+    ecocash: "EcoCash",
+    onCredit: "Ngesikwelede (Credit)",
+    paymentMethod: "Indlela Yokubhadala",
+    category: "Uhlobo Lwezindleko",
+    description: "Okuthengisiweyo / Incazelo",
+    descriptionOptional: "Uthengise chukela / utamatisi? (Akubanjwanga)",
+    amount: "Inani Lemali",
+    save: "Gcina",
+    cancel: "Khansila",
+    delete: "Cima",
+    edit: "Lungisa",
+    confirmDelete: "Uqinisekile ukuthi ufuna ukucima lokhu?",
+    debtors: "Abakweledayo",
+    debtor: "Okweledayo",
+    outstandingCredit: "Imali Yonke Esemnyango",
+    recordPayment: "+ Bhala Imali Ebuyisiweyo",
+    paymentHistory: "Imbali Yezikwelede Lokubhadala",
+    currentBalance: "Imali Asalelwe Yiyo",
+    whoOwesYou: "Abantu Abakukweledayo",
+    searchDebtor: "Dinga ibizo lomthengi...",
+    addNewDebtor: "Faka Umthengi Omutsha",
+    debtorName: "Ibizo Lomthengi",
+    phoneNumberOptional: "Inombolo Yocingo (Akubanjwanga)",
+    noDebtorsFound: "Akula bakweledayo khathesi.",
+    weeklyMonthlySummary: "Isifinqo Seviki LokweNyanga",
+    summary: "Isifinqo",
+    thisWeek: "Iviki Eli",
+    thisMonth: "Inyanga Eyi",
+    last7Days: "Insuku ezingu-7 Ezedluleyo",
+    last30Days: "Insuku ezingu-30 Ezedluleyo",
+    customRange: "Insuku Ozikhethelayo",
+    profit: "Inzuzo (Profit)",
+    loss: "Ilahleko (Loss)",
+    totalCreditOwed: "Izikwelede Ezingaphandle",
+    stockTracker: "Impahla Ekhona",
+    stock: "Impahla",
+    addItem: "Faka Impahla Entsha",
+    quantityOnHand: "Impahla Esele",
+    unit: "Isikali (isb. kg, crate, phakethe)",
+    lastRestocked: "Kucitywe Nini",
+    settings: "Izilungiselelo (Settings)",
+    businessProfile: "Imininingwane Yebhizinisi",
+    businessName: "Ibizo Lebhizinisi / Isiteji",
+    ownerName: "Ibizo Lomnikazi",
+    pinLock: "Ukukhiya Nge-PIN (4-Digits)",
+    pinLockDescription: "Vikela amabhuku akho ngenombolo eyimfihlo",
+    language: "Ulimi (Language)",
+    exportData: "Khipha Amarekhodi (Backup)",
+    exportDataDescription: "Gcina ikhophi yamarekhodi efowunini yakho",
+    exportCsv: "Khipha i-CSV (Excel)",
+    exportJson: "Gcina Yonke Idatha (JSON)",
+    seedSampleData: "Faka Idatha Yesibonelo (Demo)",
+    seedDataDescription: "Faka amarekhodi emakethe eMbare/Bulawayo",
+    clearAllData: "Cima Yonke Idatha",
+    quickTags: "Okuvamileyo",
+    enterPin: "Faka i-PIN yakho",
+    setNewPin: "Hlela i-PIN entsha",
+    pinIncorrect: "I-PIN ayiqondanga. Zama njalo.",
+    unlockApp: "Vula Ibhuku",
+    backupSuccess: "Ikhophi yamarekhodi igcinwe kuhle!",
+    offlineNotice: "Isebenza Ngaphandle Kwe-inthanethi • 100% Offline",
+    remindViaSms: "Umlayezo we-SMS / WhatsApp",
+    repaymentSuccess: "Imali ebuyisiweyo irekhodiwe kuhle!",
+  }
+};
