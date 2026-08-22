@@ -110,6 +110,18 @@ export interface Translations {
   healthyStock: string;
   stockSuggestions: string;
   noStockPrompt: string;
+  endOfDayLog: string;
+  endOfDayPrompt: string;
+  downloadTodaysTransactions: string;
+  downloadTodaysCsv: string;
+  downloadTodaysJson: string;
+  backupAndExportSection: string;
+  lowStockAlertTitle: string;
+  lowStockAlertDesc: string;
+  restockNow: string;
+  viewStockTracker: string;
+  dailySalesLogs: string;
+  fullDatabaseBackup: string;
 }
 
 export const translations: Record<SupportedLanguage, Translations> = {
@@ -215,6 +227,18 @@ export const translations: Record<SupportedLanguage, Translations> = {
     healthyStock: "Healthy Stock",
     stockSuggestions: "Your Stock Products (Quick Select)",
     noStockPrompt: "No stock products saved on this device yet.",
+    endOfDayLog: "End of Day Sales Logs",
+    endOfDayPrompt: "Save and download today's sales logs directly to your device.",
+    downloadTodaysTransactions: "Download Today's Transactions",
+    downloadTodaysCsv: "Download Today's CSV",
+    downloadTodaysJson: "Download Today's JSON",
+    backupAndExportSection: "Backup & Export Section",
+    lowStockAlertTitle: "Low Stock Alert",
+    lowStockAlertDesc: "product(s) are below the restock threshold.",
+    restockNow: "Restock Now",
+    viewStockTracker: "View Stock Tracker",
+    dailySalesLogs: "Daily Sales Logs (Today's Data)",
+    fullDatabaseBackup: "Full Database Backup (All History)",
   },
   sn: {
     appName: "Bhuku Rangu reMari",
@@ -318,6 +342,18 @@ export const translations: Record<SupportedLanguage, Translations> = {
     healthyStock: "Stock Yakanaka",
     stockSuggestions: "Zvinhu ZvemuStock Yenyu",
     noStockPrompt: "Hausati wachengeta zvinhu muStock pafoni ino.",
+    endOfDayLog: "Kupera Kwezuva (Sales Logs)",
+    endOfDayPrompt: "Chengetedza nekudhaunirodha mari yanhasi pafoni yako.",
+    downloadTodaysTransactions: "Dhaunirodha Zvanyorwa Nhasi",
+    downloadTodaysCsv: "Dhaunirodha CSV Yanhasi",
+    downloadTodaysJson: "Dhaunirodha JSON Yanhasi",
+    backupAndExportSection: "Chikamu cheKudhaunirodha (Backup)",
+    lowStockAlertTitle: "Yambiro yeStock Ishoma",
+    lowStockAlertDesc: "zvigadzirwa zviri pasi pechiyero chako chestock.",
+    restockNow: "Wedzera Stock Parizvino",
+    viewStockTracker: "Ona Zvitoro Zvako",
+    dailySalesLogs: "Zvinyorwa Zvanhasi Chete",
+    fullDatabaseBackup: "Kopi Yakazara yeZvinyorwa Zvese",
   },
   nd: {
     appName: "Ibhuku Lemali Esikhwameni",
@@ -421,5 +457,17 @@ export const translations: Record<SupportedLanguage, Translations> = {
     healthyStock: "Impahla Eqondileyo",
     stockSuggestions: "Impahla Yasesitokweni Sakho",
     noStockPrompt: "Awukagcini impahla esitokweni kulefowuni.",
+    endOfDayLog: "Ukuphela Kosuku (Sales Logs)",
+    endOfDayPrompt: "Gcina futhi ukhiphe amarekhodi alamuhla efowunini yakho.",
+    downloadTodaysTransactions: "Khipha Amarekhodi Alamuhla",
+    downloadTodaysCsv: "Khipha i-CSV Yalamuhla",
+    downloadTodaysJson: "Khipha i-JSON Yalamuhla",
+    backupAndExportSection: "Ingxenye Yokugcina Amarekhodi",
+    lowStockAlertTitle: "Isixwayiso Sempahla Ephansi",
+    lowStockAlertDesc: "impahla iphansi kunesilinganiso sakho sokwengeza.",
+    restockNow: "Engeza Impahla Khathesi",
+    viewStockTracker: "Khangela Impahla Yakho",
+    dailySalesLogs: "Amarekhodi Alamuhla Kuphela",
+    fullDatabaseBackup: "Ikhophi Epheleleyo Yamarekhodi Wonke",
   }
 };

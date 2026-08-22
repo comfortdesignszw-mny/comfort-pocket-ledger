@@ -67,8 +67,8 @@ let debtorPaymentsCache: DebtorPayment[] = [];
 let stockItemsCache: StockItem[] = [];
 let vendorCache: Vendor | null = null;
 let settingsCache: AppSettings = {
-  businessName: "My Market Enterprise",
-  ownerName: "Market Trader",
+  businessName: "",
+  ownerName: "",
   address: "",
   city: "Harare",
   phoneNumber: "",
@@ -91,8 +91,8 @@ export function initDatabase(): void {
     } else {
       vendorCache = {
         id: 'vendor-1',
-        businessName: "My Market Enterprise",
-        ownerName: "Market Trader",
+        businessName: "",
+        ownerName: "",
         address: "",
         city: "Harare",
         phoneNumber: "",
@@ -120,10 +120,7 @@ export function initDatabase(): void {
     const rawStock = localStorage.getItem(STORAGE_KEYS.STOCK_ITEMS);
     stockItemsCache = rawStock ? JSON.parse(rawStock) : [];
 
-    // If completely empty first run, seed a friendly starter setup
-    if (transactionsCache.length === 0 && debtorsCache.length === 0) {
-      seedInitialStarterData();
-    }
+    // Production policy: Fresh devices start with an empty state (no auto-seeding sample data)
 
     isInitialized = true;
   } catch (err) {
@@ -574,6 +571,114 @@ export function exportDataAsCsv(): void {
   document.body.removeChild(link);
 }
 
+export function exportDailyTransactionsCsv(targetTimestamp?: number): void {
+  initDatabase();
+  const targetDate = targetTimestamp ? new Date(targetTimestamp) : new Date();
+  targetDate.setHours(0, 0, 0, 0);
+  const dayStart = targetDate.getTime();
+  const dayEnd = dayStart + 24 * 60 * 60 * 1000 - 1;
+  const dateIso = targetDate.toISOString().split('T')[0];
+
+  const dailyTx = transactionsCache.filter(
+    (tx) => tx.createdAt >= dayStart && tx.createdAt <= dayEnd
+  ).sort((a, b) => a.createdAt - b.createdAt);
+
+  const debtors = getAllDebtors();
+  const debtorMap = new Map(debtors.map((d) => [d.id, d.name]));
+
+  let totalSalesCents = 0;
+  let totalExpensesCents = 0;
+  let cashSalesCents = 0;
+  let ecocashSalesCents = 0;
+  let creditSalesCents = 0;
+
+  let csvContent = `COMFORT POCKET LEDGER - DAILY SALES LOG FOR ${dateIso}\n`;
+  csvContent += `Business:,"${vendorCache?.businessName || 'Market Trader'}"\n`;
+  csvContent += `Owner:,"${vendorCache?.ownerName || 'Vendor'}"\n`;
+  csvContent += `Generated:,"${new Date().toLocaleString()}"\n\n`;
+
+  csvContent += 'Time,Type,Amount (USD),Payment/Category,Customer (Debtor),Description,Notes\n';
+
+  dailyTx.forEach((tx) => {
+    const d = new Date(tx.createdAt);
+    const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const debtorName = tx.debtorId ? (debtorMap.get(tx.debtorId) || 'Unknown') : '';
+    const catOrMethod = tx.type === 'expense' ? (tx.category || 'Expense') : tx.paymentMethod.toUpperCase();
+    const cleanDesc = (tx.description || '').replace(/"/g, '""');
+    const cleanNotes = (tx.notes || '').replace(/"/g, '""');
+
+    if (tx.type === 'sale') {
+      totalSalesCents += tx.amountUsd;
+      if (tx.paymentMethod === 'cash') cashSalesCents += tx.amountUsd;
+      else if (tx.paymentMethod === 'ecocash') ecocashSalesCents += tx.amountUsd;
+      else if (tx.paymentMethod === 'credit') creditSalesCents += tx.amountUsd;
+    } else {
+      totalExpensesCents += tx.amountUsd;
+    }
+
+    csvContent += `"${timeStr}","${tx.type.toUpperCase()}","${(tx.amountUsd / 100).toFixed(2)}","${catOrMethod}","${debtorName}","${cleanDesc}","${cleanNotes}"\n`;
+  });
+
+  const netProfitCents = totalSalesCents - totalExpensesCents;
+
+  csvContent += '\n--- DAILY RECONCILIATION SUMMARY ---\n';
+  csvContent += `Total Sales (USD),${(totalSalesCents / 100).toFixed(2)}\n`;
+  csvContent += `Total Expenses (USD),${(totalExpensesCents / 100).toFixed(2)}\n`;
+  csvContent += `Net Profit/Loss (USD),${(netProfitCents / 100).toFixed(2)}\n`;
+  csvContent += `Cash Collected (USD),${(cashSalesCents / 100).toFixed(2)}\n`;
+  csvContent += `EcoCash Collected (USD),${(ecocashSalesCents / 100).toFixed(2)}\n`;
+  csvContent += `Credit Sales Given (USD),${(creditSalesCents / 100).toFixed(2)}\n`;
+
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.setAttribute('href', url);
+  link.setAttribute('download', `daily_sales_log_${dateIso}.csv`);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
+export function exportDailyTransactionsJson(targetTimestamp?: number): void {
+  initDatabase();
+  const targetDate = targetTimestamp ? new Date(targetTimestamp) : new Date();
+  targetDate.setHours(0, 0, 0, 0);
+  const dayStart = targetDate.getTime();
+  const dayEnd = dayStart + 24 * 60 * 60 * 1000 - 1;
+  const dateIso = targetDate.toISOString().split('T')[0];
+
+  const dailyTx = transactionsCache.filter(
+    (tx) => tx.createdAt >= dayStart && tx.createdAt <= dayEnd
+  ).sort((a, b) => a.createdAt - b.createdAt);
+
+  const totalSalesCents = dailyTx.filter((t) => t.type === 'sale').reduce((acc, t) => acc + t.amountUsd, 0);
+  const totalExpensesCents = dailyTx.filter((t) => t.type === 'expense').reduce((acc, t) => acc + t.amountUsd, 0);
+
+  const dailyExport = {
+    logType: 'Daily Sales & Expense Log',
+    date: dateIso,
+    exportedAt: new Date().toISOString(),
+    vendor: vendorCache,
+    summary: {
+      totalSalesUsd: totalSalesCents / 100,
+      totalExpensesUsd: totalExpensesCents / 100,
+      netProfitUsd: (totalSalesCents - totalExpensesCents) / 100,
+      totalRecords: dailyTx.length,
+    },
+    transactions: dailyTx,
+  };
+
+  const jsonString = JSON.stringify(dailyExport, null, 2);
+  const blob = new Blob([jsonString], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.setAttribute('href', url);
+  link.setAttribute('download', `daily_sales_log_${dateIso}.json`);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+}
+
 export function exportFullJsonBackup(): void {
   initDatabase();
   const fullBackup = {
@@ -736,131 +841,4 @@ export function seedMarketData(recordCount: number = 50): void {
   persistTransactions();
   persistDebtorPayments();
   notifySubscribers();
-}
-
-function seedInitialStarterData() {
-  const now = Date.now();
-  
-  // Create 3 friendly local regulars
-  const d1 = createDebtor('Mai Panashe (Hair Salon)', '+263 77 234 5678');
-  const d2 = createDebtor('Baba Tinashe (Kombi Driver)', '+263 71 890 1234');
-  const d3 = createDebtor('Amai Rudo (Corner Stall)', '+263 77 456 7890');
-
-  // Today transactions
-  saveTransaction({
-    type: 'sale',
-    amountUsd: 450, // $4.50
-    description: 'Cooking Oil 2L (Pure Drop)',
-    paymentMethod: 'cash',
-    createdAt: now - 3 * 3600000,
-  });
-
-  saveTransaction({
-    type: 'sale',
-    amountUsd: 200, // $2.00
-    description: 'Tomatoes (Wooden basket)',
-    paymentMethod: 'cash',
-    createdAt: now - 2 * 3600000,
-  });
-
-  saveTransaction({
-    type: 'sale',
-    amountUsd: 300, // $3.00
-    description: 'Sugar 2kg + Matches',
-    paymentMethod: 'credit',
-    debtorId: d1.id,
-    notes: 'Took on credit, will bring cash tomorrow morning',
-    createdAt: now - 1 * 3600000,
-  });
-
-  saveTransaction({
-    type: 'sale',
-    amountUsd: 100, // $1.00
-    description: 'Econet Airtime $1 USD',
-    paymentMethod: 'ecocash',
-    createdAt: now - 30 * 60000,
-  });
-
-  saveTransaction({
-    type: 'expense',
-    amountUsd: 200, // $2.00
-    description: 'City Council Daily Stall Ticket',
-    category: 'Rent/Stall fee',
-    paymentMethod: 'cash',
-    createdAt: now - 4 * 3600000,
-  });
-
-  saveTransaction({
-    type: 'expense',
-    amountUsd: 150, // $1.50
-    description: 'Lunch (Sadza & Chicken)',
-    category: 'Food',
-    paymentMethod: 'cash',
-    createdAt: now - 1.5 * 3600000,
-  });
-
-  // Yesterday credit for Baba Tinashe
-  saveTransaction({
-    type: 'sale',
-    amountUsd: 500, // $5.00
-    description: 'Cooking oil + 10x Eggs',
-    paymentMethod: 'credit',
-    debtorId: d2.id,
-    createdAt: now - 26 * 3600000,
-  });
-
-  // Repayment from Baba Tinashe
-  recordDebtorPayment(d2.id, 200, 'Gave $2 cash after morning kombi trip', now - 5 * 3600000);
-
-  // Initial stock items with standard barcodes, prices & customized low-stock alert thresholds
-  saveStockItem({
-    name: 'Cooking Oil 2L (Pure Drop)',
-    barcode: '600100000001',
-    unit: 'bottles',
-    category: 'Stock/Restock',
-    costPriceUsd: 380,
-    sellingPriceUsd: 450,
-    quantityOnHand: 14,
-    lowStockThreshold: 5,
-  });
-  saveStockItem({
-    name: 'Tomatoes (Wooden Crate)',
-    barcode: '600100000002',
-    unit: 'crates',
-    category: 'Stock/Restock',
-    costPriceUsd: 1500,
-    sellingPriceUsd: 2000,
-    quantityOnHand: 2, // Low stock since <= 3 threshold
-    lowStockThreshold: 3,
-  });
-  saveStockItem({
-    name: 'Sugar 2kg (Gold Star)',
-    barcode: '600100000003',
-    unit: 'packets',
-    category: 'Stock/Restock',
-    costPriceUsd: 210,
-    sellingPriceUsd: 260,
-    quantityOnHand: 20,
-    lowStockThreshold: 8,
-  });
-  saveStockItem({
-    name: 'Eggs (30-egg crate)',
-    barcode: '600100000004',
-    unit: 'crates',
-    category: 'Stock/Restock',
-    costPriceUsd: 380,
-    sellingPriceUsd: 450,
-    quantityOnHand: 3, // Low stock since <= 4 threshold
-    lowStockThreshold: 4,
-  });
-  saveStockItem({
-    name: 'Econet Airtime $1 USD',
-    barcode: '600100000005',
-    unit: 'cards',
-    category: 'Airtime/Data',
-    costPriceUsd: 90,
-    sellingPriceUsd: 100,
-    quantityOnHand: 45,
-    lowStockThreshold: 15,
-  });
 }

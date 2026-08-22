@@ -31,6 +31,7 @@ import {
   MapPin,
   Phone,
   Building2,
+  Calendar,
 } from 'lucide-react';
 import { AppSettings, SupportedLanguage } from '../types';
 import {
@@ -39,6 +40,8 @@ import {
   updateVendor,
   exportDataAsCsv,
   exportFullJsonBackup,
+  exportDailyTransactionsCsv,
+  exportDailyTransactionsJson,
   seedMarketData,
   clearEntireDatabase,
   getAllTransactions,
@@ -52,12 +55,14 @@ interface SettingsViewProps {
   t: Translations;
   currentLanguage: SupportedLanguage;
   onLanguageChange: (lang: SupportedLanguage) => void;
+  targetSection?: string | null;
 }
 
 export const SettingsView: React.FC<SettingsViewProps> = ({
   t,
   currentLanguage,
   onLanguageChange,
+  targetSection,
 }) => {
   const settings = getAppSettings();
   const { isInstallable, isInstalled, isIOS, promptInstall } = usePwaInstall();
