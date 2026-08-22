@@ -2,9 +2,9 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  * 
- * High-speed 5-second Record Sale / Record Expense modal.
- * Supports Camera Barcode Scanning, automatic stock item linking,
- * quantity adjustments, real-time inventory decrement, and inline debtor credit.
+ * High-speed Record Sale / Record Expense modal with Multi-Product Receipt support.
+ * Supports Camera Barcode Scanning, multi-item cart selection, price overrides,
+ * quantity steppers, itemized PDF receipt generation, and debtor credit accounting.
  */
 
 import React, { useState, useEffect } from 'react';
@@ -27,9 +27,14 @@ import {
   Layers,
   Sparkles,
   Search,
+  Trash2,
+  Receipt,
+  ShoppingCart,
+  PlusCircle,
 } from 'lucide-react';
 import {
   Transaction,
+  TransactionLineItem,
   TransactionType,
   PaymentMethod,
   ExpenseCategory,
@@ -43,7 +48,7 @@ import {
   getAllStockItems,
   createDebtor,
   findStockItemByBarcode,
-  findStockItemById,
+  decrementStockForItems,
   decrementStockQuantity,
 } from '../db/storage';
 import { parseToCents, formatUsd } from '../utils/formatters';
@@ -112,7 +117,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
     editingTransaction ? (editingTransaction.amountUsd / 100).toFixed(2) : ''
   );
   const [description, setDescription] = useState<string>(editingTransaction?.description || '');
-  const [selectedItemIds, setSelectedItemIds] = useState<string[]>([]);
+  const [selectedExpenseItemIds, setSelectedExpenseItemIds] = useState<string[]>([]);
   const [downloadPdfOnSave, setDownloadPdfOnSave] = useState<boolean>(type === 'sale');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(editingTransaction?.paymentMethod || 'cash');
   const [category, setCategory] = useState<ExpenseCategory>(
@@ -121,13 +126,37 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
   const [selectedDebtorId, setSelectedDebtorId] = useState<string>(editingTransaction?.debtorId || '');
   const [notes, setNotes] = useState<string>(editingTransaction?.notes || '');
 
+  // Multi-Product Line Items State for Sales
+  const [lineItems, setLineItems] = useState<TransactionLineItem[]>(() => {
+    if (editingTransaction?.items && editingTransaction.items.length > 0) {
+      return editingTransaction.items;
+    }
+    if (initialStockItem) {
+      const price = initialStockItem.sellingPriceUsd || 100;
+      return [
+        {
+          id: `item_${Date.now()}_1`,
+          stockItemId: initialStockItem.id,
+          name: initialStockItem.name,
+          quantity: 1,
+          unitPriceUsd: price,
+          totalUsd: price,
+          unit: initialStockItem.unit,
+          barcode: initialStockItem.barcode || undefined,
+        },
+      ];
+    }
+    return [];
+  });
+
+  // Custom Item Form Drawer / Input
+  const [isAddingCustomItem, setIsAddingCustomItem] = useState<boolean>(false);
+  const [customItemName, setCustomItemName] = useState<string>('');
+  const [customItemPrice, setCustomItemPrice] = useState<string>('');
+  const [customItemQty, setCustomItemQty] = useState<number>(1);
+
   // Barcode & Stock Linking state
   const [isScannerOpen, setIsScannerOpen] = useState<boolean>(false);
-  const [linkedStockItem, setLinkedStockItem] = useState<StockItem | null>(initialStockItem || null);
-  const [saleQuantity, setSaleQuantity] = useState<number>(editingTransaction?.quantitySold || 1);
-  const [unitPriceCents, setUnitPriceCents] = useState<number>(
-    editingTransaction?.unitPriceUsd || (initialStockItem?.sellingPriceUsd || 100)
-  );
 
   // Inline debtor search / creation state
   const [debtorSearch, setDebtorSearch] = useState<string>('');
@@ -139,67 +168,198 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
 
   // Synchronize initial stock item if passed
   useEffect(() => {
-    if (initialStockItem) {
-      applyStockItem(initialStockItem);
-      setSelectedItemIds([initialStockItem.id]);
+    if (initialStockItem && lineItems.length === 0) {
+      const price = initialStockItem.sellingPriceUsd || 100;
+      setLineItems([
+        {
+          id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          stockItemId: initialStockItem.id,
+          name: initialStockItem.name,
+          quantity: 1,
+          unitPriceUsd: price,
+          totalUsd: price,
+          unit: initialStockItem.unit,
+          barcode: initialStockItem.barcode || undefined,
+        },
+      ]);
     }
   }, [initialStockItem]);
 
-  const applyStockItem = (item: StockItem) => {
-    setLinkedStockItem(item);
-    setDescription(item.name);
-    const unitPrice = item.sellingPriceUsd || 100;
-    setUnitPriceCents(unitPrice);
-    setSaleQuantity(1);
-    setAmountStr((unitPrice / 100).toFixed(2));
-    setType('sale');
+  // Recalculate total amount and auto description when lineItems change
+  useEffect(() => {
+    if (type === 'sale' && lineItems.length > 0) {
+      const sumCents = lineItems.reduce((acc, item) => acc + item.totalUsd, 0);
+      setAmountStr((sumCents / 100).toFixed(2));
+      const descSummary = lineItems.map((item) => `${item.name} (x${item.quantity})`).join(', ');
+      setDescription(descSummary);
+    }
+  }, [lineItems, type]);
+
+  const handleAddStockProductToSale = (stockItem: StockItem) => {
+    setErrorMessage('');
+    const existingIndex = lineItems.findIndex((item) => item.stockItemId === stockItem.id);
+    const unitPrice = stockItem.sellingPriceUsd || 100;
+
+    if (existingIndex >= 0) {
+      // Increment quantity
+      const updated = [...lineItems];
+      const existing = updated[existingIndex];
+      const nextQty = existing.quantity + 1;
+      updated[existingIndex] = {
+        ...existing,
+        quantity: nextQty,
+        totalUsd: nextQty * existing.unitPriceUsd,
+      };
+      setLineItems(updated);
+    } else {
+      // Add new line item
+      const newItem: TransactionLineItem = {
+        id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        stockItemId: stockItem.id,
+        name: stockItem.name,
+        quantity: 1,
+        unitPriceUsd: unitPrice,
+        totalUsd: unitPrice,
+        unit: stockItem.unit,
+        barcode: stockItem.barcode || undefined,
+      };
+      setLineItems([...lineItems, newItem]);
+    }
   };
 
-  const handleSelectStockProduct = (item: StockItem) => {
-    if (linkedStockItem?.id === item.id) {
-      // Deselect / detach
-      handleDetachStockItem();
-      setDescription('');
-      setSelectedItemIds([]);
-      setAmountStr('');
+  const handleAddQuickSaleItem = (quickItem: QuickItem) => {
+    setErrorMessage('');
+    const unitPrice = quickItem.defaultPriceCents || 100;
+    const existingIndex = lineItems.findIndex((item) => item.name.toLowerCase() === quickItem.name.toLowerCase());
+
+    if (existingIndex >= 0) {
+      const updated = [...lineItems];
+      const existing = updated[existingIndex];
+      const nextQty = existing.quantity + 1;
+      updated[existingIndex] = {
+        ...existing,
+        quantity: nextQty,
+        totalUsd: nextQty * existing.unitPriceUsd,
+      };
+      setLineItems(updated);
     } else {
-      applyStockItem(item);
-      setSelectedItemIds([item.id]);
+      const newItem: TransactionLineItem = {
+        id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name: quickItem.name,
+        quantity: 1,
+        unitPriceUsd: unitPrice,
+        totalUsd: unitPrice,
+      };
+      setLineItems([...lineItems, newItem]);
     }
+  };
+
+  const handleAddCustomProduct = () => {
+    if (!customItemName.trim()) {
+      setErrorMessage('Please enter a product name');
+      return;
+    }
+    const priceCents = parseToCents(customItemPrice);
+    if (priceCents <= 0) {
+      setErrorMessage('Please enter a valid price for the product');
+      return;
+    }
+    const qty = Math.max(1, customItemQty);
+    const newItem: TransactionLineItem = {
+      id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: customItemName.trim(),
+      quantity: qty,
+      unitPriceUsd: priceCents,
+      totalUsd: qty * priceCents,
+    };
+    setLineItems([...lineItems, newItem]);
+    setCustomItemName('');
+    setCustomItemPrice('');
+    setCustomItemQty(1);
+    setIsAddingCustomItem(false);
+    setErrorMessage('');
+  };
+
+  const handleUpdateItemQuantity = (id: string, delta: number) => {
+    const updated = lineItems
+      .map((item) => {
+        if (item.id === id) {
+          const nextQty = item.quantity + delta;
+          if (nextQty <= 0) return null;
+          return {
+            ...item,
+            quantity: nextQty,
+            totalUsd: nextQty * item.unitPriceUsd,
+          };
+        }
+        return item;
+      })
+      .filter((item): item is TransactionLineItem => item !== null);
+
+    setLineItems(updated);
+    if (updated.length === 0) {
+      setAmountStr('');
+      setDescription('');
+    }
+  };
+
+  const handleSetItemQuantityDirect = (id: string, qty: number) => {
+    const validQty = Math.max(1, qty);
+    const updated = lineItems.map((item) => {
+      if (item.id === id) {
+        return {
+          ...item,
+          quantity: validQty,
+          totalUsd: validQty * item.unitPriceUsd,
+        };
+      }
+      return item;
+    });
+    setLineItems(updated);
+  };
+
+  const handleUpdateItemPrice = (id: string, newPriceStr: string) => {
+    const priceCents = parseToCents(newPriceStr);
+    const updated = lineItems.map((item) => {
+      if (item.id === id) {
+        return {
+          ...item,
+          unitPriceUsd: priceCents,
+          totalUsd: item.quantity * priceCents,
+        };
+      }
+      return item;
+    });
+    setLineItems(updated);
+  };
+
+  const handleRemoveLineItem = (id: string) => {
+    const updated = lineItems.filter((item) => item.id !== id);
+    setLineItems(updated);
+    if (updated.length === 0) {
+      setAmountStr('');
+      setDescription('');
+    }
+  };
+
+  const handleClearAllItems = () => {
+    setLineItems([]);
+    setAmountStr('');
+    setDescription('');
   };
 
   const handleBarcodeScanned = (scannedCode: string) => {
     const matchedItem = findStockItemByBarcode(scannedCode);
 
     if (matchedItem) {
-      // Recognized item in inventory
-      applyStockItem(matchedItem);
+      handleAddStockProductToSale(matchedItem);
       setErrorMessage('');
     } else {
-      // Unrecognized barcode
-      setDescription(`Item (Barcode: ${scannedCode})`);
-      setLinkedStockItem(null);
-      setErrorMessage(`Barcode ${scannedCode} is not in your stock inventory. You can enter the amount and item name manually.`);
+      // Unrecognized barcode - offer to add as custom item
+      setCustomItemName(`Item (${scannedCode})`);
+      setIsAddingCustomItem(true);
+      setErrorMessage(`Barcode ${scannedCode} not in inventory. Enter name and price to add to this sale.`);
     }
-  };
-
-  const handleAdjustSaleQuantity = (delta: number) => {
-    const nextQty = Math.max(1, saleQuantity + delta);
-    setSaleQuantity(nextQty);
-    const totalCents = nextQty * unitPriceCents;
-    setAmountStr((totalCents / 100).toFixed(2));
-  };
-
-  const handleSetSaleQuantityDirectly = (qty: number) => {
-    const validQty = Math.max(1, qty);
-    setSaleQuantity(validQty);
-    const totalCents = validQty * unitPriceCents;
-    setAmountStr((totalCents / 100).toFixed(2));
-  };
-
-  const handleDetachStockItem = () => {
-    setLinkedStockItem(null);
-    setSaleQuantity(1);
   };
 
   if (!isOpen) return null;
@@ -216,47 +376,29 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
     (item.category && item.category.toLowerCase().includes(stockSearch.toLowerCase()))
   );
 
-  const availableQuickItems = type === 'sale' ? COMMON_SALE_ITEMS : COMMON_EXPENSE_ITEMS;
-
-  const handleToggleItem = (item: QuickItem) => {
-    // If selecting quick items, detach stock item link to avoid confusion
-    if (linkedStockItem) {
-      setLinkedStockItem(null);
-    }
-
+  const handleToggleExpenseQuickItem = (item: QuickItem) => {
     let nextSelected: string[];
-    if (selectedItemIds.includes(item.id)) {
-      nextSelected = selectedItemIds.filter((id) => id !== item.id);
+    if (selectedExpenseItemIds.includes(item.id)) {
+      nextSelected = selectedExpenseItemIds.filter((id) => id !== item.id);
     } else {
-      nextSelected = [...selectedItemIds, item.id];
+      nextSelected = [...selectedExpenseItemIds, item.id];
     }
-    setSelectedItemIds(nextSelected);
+    setSelectedExpenseItemIds(nextSelected);
 
-    // If items are selected, join their descriptions
-    const selectedObjects = availableQuickItems.filter((i) => nextSelected.includes(i.id));
+    const selectedObjects = COMMON_EXPENSE_ITEMS.filter((i) => nextSelected.includes(i.id));
     if (selectedObjects.length > 0) {
       setDescription(selectedObjects.map((i) => i.name).join(', '));
-
-      // Calculate sum of default prices
       const sumCents = selectedObjects.reduce((acc, i) => acc + (i.defaultPriceCents || 0), 0);
       if (sumCents > 0) {
         setAmountStr((sumCents / 100).toFixed(2));
       }
-
-      // If expense item has a category, set the category
       const lastItemWithCategory = [...selectedObjects].reverse().find((i) => i.category);
       if (lastItemWithCategory?.category) {
         setCategory(lastItemWithCategory.category);
       }
     } else {
-      // Cleared all
       setDescription('');
     }
-  };
-
-  const handleClearSelectedItems = () => {
-    setSelectedItemIds([]);
-    setDescription('');
   };
 
   const handleSave = () => {
@@ -278,25 +420,28 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
       id: editingTransaction ? editingTransaction.id : undefined,
       type,
       amountUsd: amountCents,
-      description: description.trim() || (type === 'sale' ? 'Sale' : category),
+      description: description.trim() || (type === 'sale' ? (lineItems.length > 0 ? lineItems.map((i) => i.name).join(', ') : 'Sale') : category),
       category: type === 'expense' ? category : null,
       paymentMethod: type === 'expense' ? 'cash' : paymentMethod,
       debtorId: type === 'sale' && paymentMethod === 'credit' ? selectedDebtorId : null,
-      stockItemId: linkedStockItem ? linkedStockItem.id : null,
-      quantitySold: linkedStockItem ? saleQuantity : null,
-      unitPriceUsd: linkedStockItem ? unitPriceCents : null,
+      stockItemId: type === 'sale' && lineItems.length === 1 && lineItems[0].stockItemId ? lineItems[0].stockItemId : null,
+      quantitySold: type === 'sale' && lineItems.length > 0 ? lineItems.reduce((acc, i) => acc + i.quantity, 0) : null,
+      unitPriceUsd: type === 'sale' && lineItems.length === 1 ? lineItems[0].unitPriceUsd : null,
+      items: type === 'sale' && lineItems.length > 0 ? lineItems : undefined,
       notes: notes.trim() || null,
       createdAt: editingTransaction ? editingTransaction.createdAt : Date.now(),
     });
 
-    // Auto decrement inventory if linked to a stock item
-    if (type === 'sale' && linkedStockItem) {
-      decrementStockQuantity(linkedStockItem.id, saleQuantity);
+    // Auto decrement inventory for all stock items sold in this transaction
+    if (type === 'sale') {
+      if (lineItems.length > 0) {
+        decrementStockForItems(lineItems);
+      }
     }
 
     playSuccessChime();
 
-    // Auto generate receipt if requested
+    // Auto generate itemized PDF receipt if requested
     if (type === 'sale' && downloadPdfOnSave) {
       const debtor = selectedDebtorId ? debtorsList.find((d) => d.id === selectedDebtorId) : null;
       generateSaleReceiptPdf(saved, undefined, debtor);
@@ -319,10 +464,8 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
     setDebtorSearch('');
   };
 
-  const selectedCount = selectedItemIds.length;
-  const currentStockOnHand = linkedStockItem?.quantityOnHand ?? null;
-  const remainingStockAfterSale = currentStockOnHand !== null ? currentStockOnHand - saleQuantity : null;
-  const isStockInsufficient = currentStockOnHand !== null && saleQuantity > currentStockOnHand;
+  const totalLineItemsCount = lineItems.length;
+  const totalUnitsCount = lineItems.reduce((acc, i) => acc + i.quantity, 0);
 
   return (
     <div
@@ -330,7 +473,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
       id="record-transaction-modal-backdrop"
     >
       <div
-        className="bg-white w-full max-w-lg rounded-t-3xl sm:rounded-2xl shadow-2xl flex flex-col max-h-[92vh] sm:max-h-[85vh] overflow-hidden border border-slate-200 animate-in fade-in slide-in-from-bottom duration-200"
+        className="bg-white w-full max-w-xl rounded-t-3xl sm:rounded-2xl shadow-2xl flex flex-col max-h-[92vh] sm:max-h-[88vh] overflow-hidden border border-slate-200 animate-in fade-in slide-in-from-bottom duration-200"
         id="record-transaction-modal"
       >
         {/* Modal Header */}
@@ -365,7 +508,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                 id="modal-scan-barcode-btn"
                 onClick={() => setIsScannerOpen(true)}
                 className="py-1.5 px-2.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-colors"
-                title="Scan product barcode"
+                title="Scan product barcode to add to receipt"
               >
                 <Camera className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">Scan Barcode</span>
@@ -410,7 +553,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                 onClick={() => {
                   setType('expense');
                   setDownloadPdfOnSave(false);
-                  setLinkedStockItem(null);
+                  setLineItems([]);
                 }}
                 className={`py-2.5 text-center font-black text-xs sm:text-sm uppercase tracking-wider rounded-xl transition-all ${
                   type === 'expense'
@@ -424,115 +567,238 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
           )}
 
           {/* ------------------------------------------------------------- */}
-          {/* SCANNED / LINKED STOCK ITEM PANEL */}
+          {/* MULTI-PRODUCT CART & RECEIPT LIST (For Sales) */}
           {/* ------------------------------------------------------------- */}
-          {linkedStockItem && type === 'sale' && (
-            <div
-              className="p-3.5 bg-indigo-50/80 border-2 border-indigo-300 rounded-2xl space-y-3 animate-in fade-in zoom-in-95 duration-150"
-              id="scanned-stock-item-panel"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold shrink-0">
-                    <Package className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <span className="text-[10px] font-bold text-indigo-700 uppercase tracking-wider block">
-                      Recognized Stock Product
+          {type === 'sale' && (
+            <div className="space-y-3" id="sale-receipt-items-section">
+              {/* Header with Add Custom Product Button */}
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-xs font-black uppercase tracking-wider text-slate-800">
+                  <Receipt className="w-4 h-4 text-indigo-600" />
+                  <span>Products in this Sale / Receipt:</span>
+                  {totalLineItemsCount > 0 && (
+                    <span className="bg-indigo-100 text-indigo-800 text-[10px] font-bold px-2 py-0.5 rounded-full border border-indigo-200">
+                      {totalLineItemsCount} {totalLineItemsCount === 1 ? 'item' : 'items'} ({totalUnitsCount} pcs)
                     </span>
-                    <h4 className="font-bold text-slate-900 text-sm">{linkedStockItem.name}</h4>
-                  </div>
+                  )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleDetachStockItem}
-                  className="text-[11px] font-bold text-slate-500 hover:text-rose-600 underline"
-                  title="Remove stock link"
-                >
-                  Detach
-                </button>
-              </div>
-
-              {/* Barcode & Stock Status Details */}
-              <div className="flex items-center gap-2 flex-wrap text-xs">
-                {linkedStockItem.barcode && (
-                  <span className="font-mono text-[10px] font-bold bg-white px-2 py-0.5 rounded-md border border-indigo-200 text-indigo-800 flex items-center gap-1">
-                    <Barcode className="w-3 h-3" /> {linkedStockItem.barcode}
-                  </span>
-                )}
-                {currentStockOnHand !== null && (
-                  <span className="font-bold text-slate-700 bg-white px-2 py-0.5 rounded-md border border-indigo-200 text-[11px]">
-                    Available: {currentStockOnHand} {linkedStockItem.unit}
-                  </span>
-                )}
-                <span className="font-bold text-emerald-700 bg-white px-2 py-0.5 rounded-md border border-indigo-200 text-[11px]">
-                  Unit: {formatUsd(unitPriceCents)}
-                </span>
-              </div>
-
-              {/* Quantity Stepper & Calculation */}
-              <div className="p-3 bg-white rounded-xl border border-indigo-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
-                  <label className="text-xs font-bold text-slate-700">Quantity Sold:</label>
-                  <div className="flex items-center bg-slate-100 border border-slate-300 rounded-xl p-1 gap-1">
+                  <button
+                    type="button"
+                    id="add-custom-product-toggle-btn"
+                    onClick={() => setIsAddingCustomItem(!isAddingCustomItem)}
+                    className="text-[11px] font-bold text-indigo-700 hover:text-indigo-900 bg-indigo-50 hover:bg-indigo-100 px-2 py-1 rounded-lg border border-indigo-200 flex items-center gap-1 transition-colors"
+                  >
+                    <PlusCircle className="w-3.5 h-3.5" />
+                    <span>+ Add Custom Item</span>
+                  </button>
+
+                  {totalLineItemsCount > 0 && (
                     <button
                       type="button"
-                      onClick={() => handleAdjustSaleQuantity(-1)}
-                      className="w-8 h-8 rounded-lg bg-white active:bg-slate-200 text-slate-700 font-bold flex items-center justify-center shadow-xs text-sm"
-                      title="Decrease Quantity"
+                      id="clear-all-sale-items-btn"
+                      onClick={handleClearAllItems}
+                      className="text-[11px] font-bold text-slate-500 hover:text-rose-600 underline flex items-center gap-0.5"
                     >
-                      <Minus className="w-3.5 h-3.5" />
+                      <RotateCcw className="w-3 h-3" /> Clear
                     </button>
+                  )}
+                </div>
+              </div>
 
-                    <input
-                      type="number"
-                      min="1"
-                      value={saleQuantity}
-                      onChange={(e) => handleSetSaleQuantityDirectly(parseInt(e.target.value, 10) || 1)}
-                      className="w-12 text-center font-mono font-black text-sm text-slate-900 bg-transparent focus:outline-none"
-                    />
+              {/* Inline Custom Item Add Form */}
+              {isAddingCustomItem && (
+                <div className="p-3 bg-indigo-50/80 border-2 border-indigo-300 rounded-2xl space-y-2.5 animate-in fade-in duration-150">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-indigo-900 flex items-center gap-1">
+                      <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                      Add Custom Product to Receipt
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsAddingCustomItem(false)}
+                      className="text-slate-400 hover:text-slate-600"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <div className="sm:col-span-2">
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-600 block mb-0.5">
+                        Product Name
+                      </label>
+                      <input
+                        type="text"
+                        value={customItemName}
+                        onChange={(e) => setCustomItemName(e.target.value)}
+                        placeholder="e.g. Fresh Mangoes 1kg"
+                        className="w-full px-3 py-1.5 bg-white border border-indigo-200 rounded-xl text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                        autoFocus
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-600 block mb-0.5">
+                        Unit Price ($)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={customItemPrice}
+                        onChange={(e) => setCustomItemPrice(e.target.value)}
+                        placeholder="1.50"
+                        className="w-full px-3 py-1.5 bg-white border border-indigo-200 rounded-xl text-xs font-mono text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 pt-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold text-slate-700">Quantity:</span>
+                      <div className="flex items-center bg-white border border-indigo-200 rounded-xl p-0.5 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setCustomItemQty(Math.max(1, customItemQty - 1))}
+                          className="w-6 h-6 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center text-xs font-bold"
+                        >
+                          -
+                        </button>
+                        <span className="w-8 text-center text-xs font-mono font-bold">{customItemQty}</span>
+                        <button
+                          type="button"
+                          onClick={() => setCustomItemQty(customItemQty + 1)}
+                          className="w-6 h-6 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center justify-center text-xs font-bold"
+                        >
+                          +
+                        </button>
+                      </div>
+                    </div>
 
                     <button
                       type="button"
-                      onClick={() => handleAdjustSaleQuantity(1)}
-                      className="w-8 h-8 rounded-lg bg-white active:bg-slate-200 text-slate-700 font-bold flex items-center justify-center shadow-xs text-sm"
-                      title="Increase Quantity"
+                      onClick={handleAddCustomProduct}
+                      className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-xl text-xs font-bold shadow-xs flex items-center gap-1"
                     >
                       <Plus className="w-3.5 h-3.5" />
+                      Add to Receipt
                     </button>
                   </div>
                 </div>
+              )}
 
-                {/* Calculation breakdown */}
-                <div className="text-right">
-                  <div className="text-xs text-slate-500 font-mono">
-                    {saleQuantity} × {formatUsd(unitPriceCents)}
-                  </div>
-                  <div className="text-sm font-black text-emerald-700 font-mono">
-                    = {formatUsd(saleQuantity * unitPriceCents)}
-                  </div>
+              {/* Itemized List / Table of Products in this Receipt */}
+              {lineItems.length > 0 ? (
+                <div className="space-y-1.5 p-2 bg-slate-50 border border-slate-200 rounded-2xl max-h-56 overflow-y-auto">
+                  {lineItems.map((item, index) => {
+                    const matchedStock = item.stockItemId
+                      ? localStockItems.find((s) => s.id === item.stockItemId)
+                      : null;
+                    const stockOnHand = matchedStock?.quantityOnHand ?? null;
+                    const isLowStock = stockOnHand !== null && (stockOnHand - item.quantity) <= (matchedStock?.lowStockThreshold ?? 5);
+
+                    return (
+                      <div
+                        key={item.id}
+                        className="p-2.5 bg-white border border-slate-200 rounded-xl flex flex-col gap-2 shadow-2xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start gap-2 min-w-0">
+                            <span className="text-[11px] font-mono font-bold text-slate-400 mt-0.5">
+                              {index + 1}.
+                            </span>
+                            <div>
+                              <h4 className="text-xs font-bold text-slate-900 truncate">
+                                {item.name}
+                                {item.unit && <span className="text-slate-500 font-normal ml-1">({item.unit})</span>}
+                              </h4>
+                              {item.barcode && (
+                                <span className="text-[9px] font-mono bg-slate-100 px-1 py-0.2 rounded text-slate-500 inline-flex items-center gap-0.5">
+                                  <Barcode className="w-2.5 h-2.5" /> {item.barcode}
+                                </span>
+                              )}
+                              {stockOnHand !== null && (
+                                <span
+                                  className={`text-[10px] ml-1.5 font-medium ${
+                                    isLowStock ? 'text-amber-700 font-bold' : 'text-slate-400'
+                                  }`}
+                                >
+                                  Stock: {stockOnHand} avail
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveLineItem(item.id)}
+                            className="text-slate-400 hover:text-rose-600 p-1 rounded-lg hover:bg-rose-50 transition-colors"
+                            title="Remove item from receipt"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        {/* Quantity Stepper & Price / Total row */}
+                        <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-100 text-xs">
+                          {/* Quantity Controls */}
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[10px] font-bold uppercase text-slate-500">Qty:</span>
+                            <div className="flex items-center bg-slate-100 border border-slate-200 rounded-lg p-0.5">
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateItemQuantity(item.id, -1)}
+                                className="w-6 h-6 rounded bg-white hover:bg-slate-200 active:bg-slate-300 text-slate-700 flex items-center justify-center font-bold text-xs"
+                              >
+                                <Minus className="w-3 h-3" />
+                              </button>
+                              <input
+                                type="number"
+                                min="1"
+                                value={item.quantity}
+                                onChange={(e) => handleSetItemQuantityDirect(item.id, parseInt(e.target.value, 10) || 1)}
+                                className="w-8 text-center text-xs font-mono font-bold bg-transparent focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleUpdateItemQuantity(item.id, 1)}
+                                className="w-6 h-6 rounded bg-white hover:bg-slate-200 active:bg-slate-300 text-slate-700 flex items-center justify-center font-bold text-xs"
+                              >
+                                <Plus className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {/* Unit Price & Line Total */}
+                          <div className="flex items-center gap-2 font-mono">
+                            <div className="flex items-center gap-1 text-[11px] text-slate-500">
+                              <span>@</span>
+                              <input
+                                type="number"
+                                step="0.01"
+                                value={(item.unitPriceUsd / 100).toFixed(2)}
+                                onChange={(e) => handleUpdateItemPrice(item.id, e.target.value)}
+                                className="w-14 px-1 py-0.5 bg-slate-50 border border-slate-200 rounded text-right font-mono text-xs focus:outline-none focus:bg-white"
+                                title="Edit unit price"
+                              />
+                            </div>
+                            <span className="text-xs font-black text-emerald-700">
+                              = {formatUsd(item.totalUsd)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-              </div>
-
-              {/* Remaining stock indicator / warnings */}
-              {remainingStockAfterSale !== null && (
-                <div
-                  className={`text-xs px-2.5 py-1.5 rounded-xl font-medium flex items-center justify-between ${
-                    isStockInsufficient
-                      ? 'bg-rose-100 text-rose-800 border border-rose-300'
-                      : remainingStockAfterSale <= (linkedStockItem.lowStockThreshold ?? 5)
-                      ? 'bg-amber-100 text-amber-900 border border-amber-300'
-                      : 'bg-indigo-100/70 text-indigo-900'
-                  }`}
-                >
-                  <span>
-                    {isStockInsufficient
-                      ? `⚠️ Warning: Selling ${saleQuantity}, only ${currentStockOnHand} in stock!`
-                      : remainingStockAfterSale <= (linkedStockItem.lowStockThreshold ?? 5)
-                      ? `⚠️ Low Stock Alert: ${remainingStockAfterSale} ${linkedStockItem.unit} remaining after sale (Alert at ≤${linkedStockItem.lowStockThreshold ?? 5})`
-                      : `Inventory after sale: ${remainingStockAfterSale} ${linkedStockItem.unit} remaining`}
-                  </span>
+              ) : (
+                <div className="p-3.5 bg-indigo-50/50 border border-dashed border-indigo-200 rounded-2xl text-center space-y-1">
+                  <ShoppingCart className="w-6 h-6 text-indigo-400 mx-auto" />
+                  <p className="text-xs font-bold text-indigo-950">No products added yet</p>
+                  <p className="text-[11px] text-slate-500">
+                    Tap any stock item or quick suggestion below to add multiple products to this receipt.
+                  </p>
                 </div>
               )}
             </div>
@@ -548,15 +814,15 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
             id="amount-display-card"
           >
             <label className="text-xs font-black uppercase tracking-widest block mb-1 text-slate-500">
-              {t.amount} (USD)
+              {type === 'sale' && lineItems.length > 0 ? 'Receipt Total Amount' : t.amount} (USD)
             </label>
             <div className="text-4xl sm:text-5xl font-black tracking-tight font-mono">
               ${amountStr || '0.00'}
             </div>
           </div>
 
-          {/* Numeric Keypad for fast thumb entry */}
-          {!linkedStockItem && (
+          {/* Numeric Keypad for fast thumb entry (When no multiple line items are active or for expenses) */}
+          {(type === 'expense' || lineItems.length === 0) && (
             <div className="bg-slate-50 p-2.5 rounded-2xl border border-slate-200" id="modal-keypad-wrapper">
               <Keypad
                 value={amountStr}
@@ -574,7 +840,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
             </div>
           )}
 
-          {/* Quick Items for Fast Selection & Pricing */}
+          {/* Quick Items for Fast Selection & Multi-Product Adding */}
           <div className="space-y-2" id="quick-tags-section">
             {type === 'sale' && localStockItems.length > 0 ? (
               /* DYNAMIC LOCAL STOCK ITEMS (Per-user on device) */
@@ -582,23 +848,8 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
                     <Package className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>{t.stockSuggestions} ({localStockItems.length}):</span>
+                    <span>{t.stockSuggestions} (Tap to add to receipt):</span>
                   </div>
-                  {linkedStockItem && (
-                    <button
-                      type="button"
-                      id="detach-quick-stock-btn"
-                      onClick={() => {
-                        handleDetachStockItem();
-                        setDescription('');
-                        setSelectedItemIds([]);
-                        setAmountStr('');
-                      }}
-                      className="text-[11px] text-slate-500 hover:text-rose-600 font-semibold flex items-center gap-0.5 underline"
-                    >
-                      <RotateCcw className="w-3 h-3" /> Deselect
-                    </button>
-                  )}
                 </div>
 
                 {localStockItems.length > 4 && (
@@ -609,20 +860,21 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                       id="search-quick-stock-input"
                       value={stockSearch}
                       onChange={(e) => setStockSearch(e.target.value)}
-                      placeholder="Search your stock products..."
+                      placeholder="Search stock items to add..."
                       className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-emerald-500"
                     />
                   </div>
                 )}
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-40 overflow-y-auto p-1.5 bg-slate-50 border border-slate-200 rounded-2xl">
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-44 overflow-y-auto p-1.5 bg-slate-50 border border-slate-200 rounded-2xl">
                   {filteredStockItems.length === 0 ? (
                     <div className="col-span-2 sm:col-span-3 p-3 text-center text-xs text-slate-500">
                       No stock product found matching "{stockSearch}"
                     </div>
                   ) : (
                     filteredStockItems.map((item) => {
-                      const isSelected = linkedStockItem?.id === item.id;
+                      const inCartItem = lineItems.find((li) => li.stockItemId === item.id);
+                      const inCartQty = inCartItem?.quantity || 0;
                       const qtyOnHand = item.quantityOnHand ?? 0;
                       const threshold = item.lowStockThreshold ?? 5;
                       const isOutOfStock = qtyOnHand <= 0;
@@ -633,9 +885,9 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                           key={item.id}
                           type="button"
                           id={`quick-stock-item-${item.id}`}
-                          onClick={() => handleSelectStockProduct(item)}
+                          onClick={() => handleAddStockProductToSale(item)}
                           className={`p-2 rounded-xl text-xs font-semibold border flex flex-col justify-between gap-1 transition-all touch-manipulation text-left ${
-                            isSelected
+                            inCartQty > 0
                               ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs ring-2 ring-emerald-500/50'
                               : isOutOfStock
                               ? 'bg-slate-100/80 text-slate-500 border-slate-200 hover:bg-slate-200/70'
@@ -648,17 +900,19 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                             <span className="font-bold truncate flex-1 leading-snug">
                               {item.name}
                             </span>
-                            {isSelected ? (
-                              <Check className="w-3.5 h-3.5 shrink-0 stroke-[3] text-white" />
+                            {inCartQty > 0 ? (
+                              <span className="bg-white text-emerald-800 text-[10px] font-black px-1.5 py-0.2 rounded-full">
+                                {inCartQty}x
+                              </span>
                             ) : (
-                              <Plus className="w-3 h-3 shrink-0 opacity-40" />
+                              <Plus className="w-3.5 h-3.5 shrink-0 opacity-50" />
                             )}
                           </div>
 
                           <div className="flex items-center justify-between gap-1 w-full text-[10px] mt-0.5">
                             <span
                               className={`font-mono font-bold px-1 py-0.5 rounded ${
-                                isSelected
+                                inCartQty > 0
                                   ? 'bg-black/20 text-white'
                                   : 'bg-slate-100 text-emerald-800 font-bold'
                               }`}
@@ -668,7 +922,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
 
                             <span
                               className={`font-medium truncate ${
-                                isSelected
+                                inCartQty > 0
                                   ? 'text-emerald-100'
                                   : isOutOfStock
                                   ? 'text-rose-600 font-bold'
@@ -689,60 +943,46 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                 </div>
               </>
             ) : type === 'sale' ? (
-              /* Fallback Default Market Items if Stock is empty */
+              /* Fallback Quick Market Items */
               <>
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
                     <Tag className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>{t.quickTags} (Default Suggestions):</span>
+                    <span>Quick Suggestions (Tap to add multiple items):</span>
                   </div>
-                  {selectedCount > 0 && (
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
-                        {selectedCount} item{selectedCount > 1 ? 's' : ''} marked
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleClearSelectedItems}
-                        className="text-[11px] text-slate-500 hover:text-rose-600 font-semibold flex items-center gap-0.5 underline"
-                      >
-                        <RotateCcw className="w-3 h-3" /> Clear
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                <div className="text-[11px] text-slate-500 bg-amber-50/70 border border-amber-200 p-2 rounded-xl">
-                  💡 {t.noStockPrompt} Add products in the Stock Tracker to see your custom stock items here.
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-36 overflow-y-auto p-1 bg-slate-50 border border-slate-200 rounded-2xl">
                   {COMMON_SALE_ITEMS.map((item) => {
-                    const isSelected = selectedItemIds.includes(item.id);
+                    const inCartItem = lineItems.find((li) => li.name.toLowerCase() === item.name.toLowerCase());
+                    const inCartQty = inCartItem?.quantity || 0;
+
                     return (
                       <button
                         key={item.id}
                         type="button"
                         id={`quick-item-btn-${item.id}`}
-                        onClick={() => handleToggleItem(item)}
+                        onClick={() => handleAddQuickSaleItem(item)}
                         className={`px-2.5 py-2 rounded-xl text-xs font-semibold border flex items-center justify-between gap-1 transition-all touch-manipulation text-left ${
-                          isSelected
+                          inCartQty > 0
                             ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs ring-1 ring-emerald-500'
                             : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-100 hover:border-slate-300'
                         }`}
                       >
                         <span className="truncate flex items-center gap-1">
-                          {isSelected ? (
-                            <Check className="w-3.5 h-3.5 shrink-0 stroke-[3]" />
+                          {inCartQty > 0 ? (
+                            <span className="bg-white text-emerald-800 text-[10px] font-black px-1.5 py-0.2 rounded-full">
+                              {inCartQty}x
+                            </span>
                           ) : (
-                            <Plus className="w-3 h-3 shrink-0 opacity-40" />
+                            <Plus className="w-3.5 h-3.5 shrink-0 opacity-40" />
                           )}
                           <span className="truncate">{item.name}</span>
                         </span>
                         {item.defaultPriceCents && (
                           <span
                             className={`text-[10px] font-mono shrink-0 px-1 py-0.5 rounded ${
-                              isSelected
+                              inCartQty > 0
                                 ? 'bg-black/20 text-white font-bold'
                                 : 'bg-slate-100 text-slate-600'
                             }`}
@@ -763,31 +1003,17 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                     <Tag className="w-3.5 h-3.5 text-rose-600" />
                     <span>{t.quickTags} (Select multiple):</span>
                   </div>
-                  {selectedCount > 0 && (
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-200">
-                        {selectedCount} item{selectedCount > 1 ? 's' : ''} marked
-                      </span>
-                      <button
-                        type="button"
-                        onClick={handleClearSelectedItems}
-                        className="text-[11px] text-slate-500 hover:text-rose-600 font-semibold flex items-center gap-0.5 underline"
-                      >
-                        <RotateCcw className="w-3 h-3" /> Clear
-                      </button>
-                    </div>
-                  )}
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-36 overflow-y-auto p-1 bg-slate-50 border border-slate-200 rounded-2xl">
                   {COMMON_EXPENSE_ITEMS.map((item) => {
-                    const isSelected = selectedItemIds.includes(item.id);
+                    const isSelected = selectedExpenseItemIds.includes(item.id);
                     return (
                       <button
                         key={item.id}
                         type="button"
                         id={`quick-item-btn-${item.id}`}
-                        onClick={() => handleToggleItem(item)}
+                        onClick={() => handleToggleExpenseQuickItem(item)}
                         className={`px-2.5 py-2 rounded-xl text-xs font-semibold border flex items-center justify-between gap-1 transition-all touch-manipulation text-left ${
                           isSelected
                             ? 'bg-rose-600 text-white border-rose-700 shadow-xs ring-1 ring-rose-500'
@@ -798,7 +1024,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                           {isSelected ? (
                             <Check className="w-3.5 h-3.5 shrink-0 stroke-[3]" />
                           ) : (
-                            <Plus className="w-3 h-3 shrink-0 opacity-40" />
+                            <Plus className="w-3.5 h-3.5 shrink-0 opacity-40" />
                           )}
                           <span className="truncate">{item.name}</span>
                         </span>
@@ -827,14 +1053,14 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
               <label className="text-xs font-semibold text-slate-700 block">
                 {t.description}
               </label>
-              <span className="text-[11px] text-slate-400">Combine multiple or type custom</span>
+              <span className="text-[11px] text-slate-400">Custom note / receipt description</span>
             </div>
             <input
               type="text"
               id="transaction-desc-input"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder={type === 'sale' ? 'e.g. Tomatoes, Cooking Oil, Bread' : 'e.g. Kombi fare, Stall ticket'}
+              placeholder={type === 'sale' ? 'e.g. Sale of goods' : 'e.g. Kombi fare, Stall ticket'}
               className="w-full px-3.5 py-2.5 bg-white border border-slate-300 rounded-xl text-slate-900 text-sm focus:outline-none focus:ring-2 focus:ring-slate-900"
             />
           </div>
@@ -908,6 +1134,10 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                         <UserPlus className="w-3.5 h-3.5" /> + New Customer
                       </button>
                     )}
+                  </div>
+
+                  <div className="text-[11px] text-amber-900 bg-amber-100/70 p-2 rounded-xl border border-amber-200">
+                    💡 <strong>Accounting note:</strong> Credit sales are added directly to the customer's credit balance. They will only be credited to daily cash sales once repayment is recorded.
                   </div>
 
                   {isAddingNewDebtor ? (
@@ -1058,7 +1288,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
               <div className="flex items-center gap-1.5 flex-1 min-w-0">
                 <FileText className="w-4 h-4 text-indigo-600 shrink-0" />
                 <span className="text-xs font-bold text-indigo-950 truncate">
-                  Auto-download .PDF receipt on save
+                  Auto-download itemized .PDF receipt on save
                 </span>
               </div>
             </label>
@@ -1097,8 +1327,8 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
         isOpen={isScannerOpen}
         onClose={() => setIsScannerOpen(false)}
         onScan={handleBarcodeScanned}
-        title="Scan Item to Sell"
-        subtitle="Point camera at product barcode to auto-populate price & stock"
+        title="Scan Item to Add to Receipt"
+        subtitle="Point camera at product barcode to add to this sale"
       />
     </div>
   );

@@ -93,7 +93,7 @@ export const TransactionItem: React.FC<TransactionItemProps> = ({
                 transaction.paymentMethod === 'credit' ? (
                   <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-bold">
                     <Users className="w-2.5 h-2.5" />
-                    Credit
+                    On Credit
                   </span>
                 ) : transaction.paymentMethod === 'ecocash' ? (
                   <span className="px-2 py-0.5 rounded-full bg-blue-100 text-blue-800 text-[10px] font-bold">
@@ -109,13 +109,19 @@ export const TransactionItem: React.FC<TransactionItemProps> = ({
                   {transaction.category || 'Expense'}
                 </span>
               )}
+
+              {transaction.items && transaction.items.length > 1 && (
+                <span className="px-1.5 py-0.2 bg-slate-100 text-slate-700 text-[10px] font-bold rounded-md border border-slate-200">
+                  {transaction.items.length} items
+                </span>
+              )}
             </div>
 
             {/* Subtitle with Debtor / Notes / Time */}
             <div className="text-xs text-slate-500 flex items-center gap-1.5 flex-wrap mt-0.5">
               {debtor && (
                 <span className="font-semibold text-amber-900 bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200">
-                  {debtor.name}
+                  {debtor.name} (Credit)
                 </span>
               )}
               {transaction.notes && (
@@ -154,7 +160,7 @@ export const TransactionItem: React.FC<TransactionItemProps> = ({
               ) : (
                 <>
                   <FileText className="w-3.5 h-3.5 text-indigo-600" />
-                  <span className="hidden sm:inline text-[11px]">PDF Receipt</span>
+                  <span className="hidden sm:inline text-[11px]">Receipt</span>
                 </>
               )}
             </button>
@@ -163,12 +169,21 @@ export const TransactionItem: React.FC<TransactionItemProps> = ({
           <div className="text-right">
             <div
               className={`font-mono font-black text-base sm:text-lg leading-tight ${
-                isSale ? 'text-emerald-700' : 'text-rose-700'
+                isSale
+                  ? isCredit
+                    ? 'text-amber-800'
+                    : 'text-emerald-700'
+                  : 'text-rose-700'
               }`}
             >
-              {isSale ? '+' : '-'}
+              {isSale ? (isCredit ? '🤝 ' : '+') : '-'}
               {formatUsd(transaction.amountUsd)}
             </div>
+            {isCredit && (
+              <span className="text-[9px] font-bold text-amber-700 block uppercase tracking-wider">
+                Credit A/C
+              </span>
+            )}
           </div>
 
           <button

@@ -122,6 +122,15 @@ export interface Translations {
   viewStockTracker: string;
   dailySalesLogs: string;
   fullDatabaseBackup: string;
+  itemsInSale: string;
+  receiptPreview: string;
+  printReceipt: string;
+  addItemToSale: string;
+  qty: string;
+  unitPrice: string;
+  debtRepayment: string;
+  collectedSales: string;
+  creditExtended: string;
 }
 
 export const translations: Record<SupportedLanguage, Translations> = {
@@ -239,6 +248,15 @@ export const translations: Record<SupportedLanguage, Translations> = {
     viewStockTracker: "View Stock Tracker",
     dailySalesLogs: "Daily Sales Logs (Today's Data)",
     fullDatabaseBackup: "Full Database Backup (All History)",
+    itemsInSale: "Products in this Sale (Receipt Items)",
+    receiptPreview: "Receipt Preview",
+    printReceipt: "Download / Print Receipt",
+    addItemToSale: "+ Add Custom Item",
+    qty: "Qty",
+    unitPrice: "Price",
+    debtRepayment: "Debt Repayment",
+    collectedSales: "Collected Daily Sales",
+    creditExtended: "On Credit (Debtors)",
   },
   sn: {
     appName: "Bhuku Rangu reMari",
@@ -354,6 +372,15 @@ export const translations: Record<SupportedLanguage, Translations> = {
     viewStockTracker: "Ona Zvitoro Zvako",
     dailySalesLogs: "Zvinyorwa Zvanhasi Chete",
     fullDatabaseBackup: "Kopi Yakazara yeZvinyorwa Zvese",
+    itemsInSale: "Zvigadzirwa Zviri muReceipt",
+    receiptPreview: "Kutarisa Risiti (Receipt)",
+    printReceipt: "Dhaunirodha Risiti (PDF)",
+    addItemToSale: "+ Isa Chigadzirwa Chitsva",
+    qty: "Huwandu",
+    unitPrice: "Mutengo",
+    debtRepayment: "Chikwereti Chadzoserwa",
+    collectedSales: "Mari Yapinda (Sales)",
+    creditExtended: "Zvikwereti Zvapiwa",
   },
   nd: {
     appName: "Ibhuku Lemali Esikhwameni",
@@ -469,5 +496,14 @@ export const translations: Record<SupportedLanguage, Translations> = {
     viewStockTracker: "Khangela Impahla Yakho",
     dailySalesLogs: "Amarekhodi Alamuhla Kuphela",
     fullDatabaseBackup: "Ikhophi Epheleleyo Yamarekhodi Wonke",
+    itemsInSale: "Impahla Ekule-Receipt",
+    receiptPreview: "Ukubona Irisidi (Preview)",
+    printReceipt: "Khipha Irisidi (PDF)",
+    addItemToSale: "+ Engeza Impahla Entsha",
+    qty: "Inani",
+    unitPrice: "Intengo",
+    debtRepayment: "Isikwelede Esihlawuliweyo",
+    collectedSales: "Imali Engenileyo (Sales)",
+    creditExtended: "Izikwelede Ezinikeziweyo",
   }
 };

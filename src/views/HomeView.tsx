@@ -24,6 +24,13 @@ import {
   Camera,
   Barcode,
   Package,
+  Download,
+  AlertTriangle,
+  FileSpreadsheet,
+  Database,
+  Settings as SettingsIcon,
+  CheckCircle2,
+  ExternalLink,
 } from 'lucide-react';
 import {
   Transaction,
@@ -34,8 +41,12 @@ import {
 import {
   getAllTransactions,
   getAllDebtors,
+  getAllStockItems,
+  getAllDebtorPayments,
   deleteTransaction,
   findStockItemByBarcode,
+  exportDailyTransactionsCsv,
+  exportDailyTransactionsJson,
 } from '../db/storage';
 import {
   formatUsd,
@@ -51,20 +62,31 @@ import { Translations } from '../i18n/translations';
 interface HomeViewProps {
   onOpenRecordModal: (type: TransactionType, editingTx?: Transaction | null, stockItem?: StockItem | null) => void;
   onNavigateToDebtors: () => void;
+  onNavigateToStock?: () => void;
+  onNavigateToSettings?: (section?: string) => void;
   t: Translations;
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
   onOpenRecordModal,
   onNavigateToDebtors,
+  onNavigateToStock,
+  onNavigateToSettings,
   t,
 }) => {
   const [selectedDayOffset, setSelectedDayOffset] = useState<number>(0); // 0 = today, 1 = yesterday, etc.
   const [isHomeScannerOpen, setIsHomeScannerOpen] = useState<boolean>(false);
+  const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
 
   const allTransactions = getAllTransactions();
   const debtorsList = getAllDebtors();
   const debtorsMap = new Map<string, DebtorWithBalance>(debtorsList.map((d) => [d.id, d]));
+  const allStockItems = getAllStockItems();
+
+  // Find stock items running lower than their configured threshold
+  const lowStockItems = allStockItems.filter(
+    (item) => (item.quantityOnHand ?? 0) <= (item.lowStockThreshold ?? 5)
+  );
 
   // Calculate target day's range
   const targetDate = new Date();
@@ -78,9 +100,23 @@ export const HomeView: React.FC<HomeViewProps> = ({
     (tx) => tx.createdAt >= dayStart && tx.createdAt <= dayEnd
   );
 
-  // Calculate day totals
-  const totalSalesCents = dayTransactions
-    .filter((tx) => tx.type === 'sale')
+  // Retrieve debtor repayments received on chosen day
+  const dayDebtorPayments = getAllDebtorPayments().filter(
+    (p) => p.createdAt >= dayStart && p.createdAt <= dayEnd
+  );
+  const totalRepaymentsCollectedCents = dayDebtorPayments.reduce((acc, p) => acc + p.amountUsd, 0);
+
+  // Cash and EcoCash sales directly collected into pocket/till today
+  const directSalesCollectedCents = dayTransactions
+    .filter((tx) => tx.type === 'sale' && tx.paymentMethod !== 'credit')
+    .reduce((acc, tx) => acc + tx.amountUsd, 0);
+
+  // Total collected sales = Direct cash/ecocash sales + Debtor repayments paid back today
+  const totalSalesCents = directSalesCollectedCents + totalRepaymentsCollectedCents;
+
+  // Credit sales given to customers today (debited to their credit balances, not pocket sales)
+  const creditSalesGivenTodayCents = dayTransactions
+    .filter((tx) => tx.type === 'sale' && tx.paymentMethod === 'credit')
     .reduce((acc, tx) => acc + tx.amountUsd, 0);
 
   const totalExpensesCents = dayTransactions
@@ -96,6 +132,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const handleDelete = (id: string) => {
     deleteTransaction(id);
+  };
+
+  const handleQuickDownloadDaily = (format: 'csv' | 'json') => {
+    if (format === 'csv') {
+      exportDailyTransactionsCsv(dayStart);
+      setDownloadNotice("Today's sales log saved to device (CSV)!");
+    } else {
+      exportDailyTransactionsJson(dayStart);
+      setDownloadNotice("Today's sales log saved to device (JSON)!");
+    }
+    setTimeout(() => setDownloadNotice(null), 3500);
   };
 
   const handleEdit = (tx: Transaction) => {
@@ -121,6 +168,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   return (
     <div className="space-y-4 pb-12" id="home-view-container">
+      {/* Toast Notice for Quick Daily Download */}
+      {downloadNotice && (
+        <div className="p-3 bg-emerald-600 text-white rounded-2xl text-xs font-bold flex items-center gap-2 shadow-lg animate-in fade-in duration-200" id="daily-download-toast">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{downloadNotice}</span>
+        </div>
+      )}
+
       {/* Date Header & Navigator */}
       <div className="flex items-center justify-between bg-white px-3.5 py-2.5 rounded-2xl border border-slate-200 shadow-2xs">
         <button
@@ -156,6 +211,67 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <ChevronRight className="w-5 h-5" />
         </button>
       </div>
+
+      {/* ⚠️ NOTIFICATION: LOW STOCK ALERT (If stock is running below set threshold) */}
+      {lowStockItems.length > 0 && (
+        <div
+          className="bg-rose-50 border-2 border-rose-300 rounded-3xl p-4 shadow-sm space-y-2.5 animate-in fade-in"
+          id="low-stock-alert-notification"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-rose-500 text-white flex items-center justify-center font-bold shrink-0 shadow-xs">
+                <AlertTriangle className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-xs font-black uppercase tracking-wider text-rose-950 flex items-center gap-1.5">
+                  <span>{t.lowStockAlertTitle}</span>
+                  <span className="px-1.5 py-0.2 bg-rose-200 text-rose-900 rounded-md text-[10px]">
+                    {lowStockItems.length}
+                  </span>
+                </h3>
+                <p className="text-[11px] text-rose-800 font-medium">
+                  {lowStockItems.length} {t.lowStockAlertDesc}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              id="low-stock-restock-btn"
+              onClick={onNavigateToStock}
+              className="py-1.5 px-3 bg-rose-600 hover:bg-rose-700 active:bg-rose-800 text-white rounded-xl text-xs font-black uppercase tracking-wider shrink-0 transition-colors shadow-xs"
+            >
+              {t.restockNow}
+            </button>
+          </div>
+
+          {/* Quick chips of low items */}
+          <div className="flex flex-wrap gap-1.5 pt-0.5">
+            {lowStockItems.slice(0, 4).map((item) => (
+              <span
+                key={item.id}
+                onClick={onNavigateToStock}
+                className="text-[11px] font-bold px-2 py-0.5 bg-white/90 border border-rose-200 text-rose-900 rounded-lg cursor-pointer hover:bg-rose-100 flex items-center gap-1"
+              >
+                <Package className="w-3 h-3 text-rose-600" />
+                <span className="truncate max-w-[140px]">{item.name}</span>
+                <span className="text-rose-600 font-mono font-black">
+                  ({item.quantityOnHand} left)
+                </span>
+              </span>
+            ))}
+            {lowStockItems.length > 4 && (
+              <span
+                onClick={onNavigateToStock}
+                className="text-[11px] font-bold px-2 py-0.5 bg-rose-200/70 text-rose-900 rounded-lg cursor-pointer"
+              >
+                +{lowStockItems.length - 4} more
+              </span>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* TODAY'S STATS HERO - Vibrant Palette 3-Card Pattern */}
       <div className="space-y-3" id="running-total-hero">
@@ -244,6 +360,57 @@ export const HomeView: React.FC<HomeViewProps> = ({
           <Barcode className="w-4 h-4" />
           <span>{t.scanToSell}</span>
         </button>
+      </div>
+
+      {/* 📥 NOTIFICATION: END OF DAY DAILY SALES LOGS SAVE & DOWNLOAD */}
+      <div
+        className="bg-emerald-50/90 rounded-3xl p-4 sm:p-5 shadow-sm border border-emerald-200 flex flex-col gap-3"
+        id="end-of-day-log-notification"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-2xl bg-emerald-600 text-white flex items-center justify-center font-bold shrink-0 shadow-xs">
+              <Download className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-xs sm:text-sm font-black text-emerald-950 uppercase tracking-tight">
+                  {t.endOfDayLog}
+                </h3>
+                <span className="text-[10px] font-bold px-2 py-0.5 bg-emerald-200 text-emerald-900 rounded-full">
+                  Daily Log
+                </span>
+              </div>
+              <p className="text-[11px] text-emerald-800 font-medium mt-0.5">
+                {t.endOfDayPrompt}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Action Buttons: 1-Tap Download + Direct Link to Settings Backup & Export */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+          <button
+            type="button"
+            id="btn-download-todays-tx-direct"
+            onClick={() => handleQuickDownloadDaily('csv')}
+            className="py-3 px-3 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white rounded-2xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-transform active:scale-98 shadow-xs border-b-2 border-emerald-800"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            <span>{t.downloadTodaysTransactions}</span>
+          </button>
+
+          <button
+            type="button"
+            id="btn-link-to-settings-export"
+            onClick={() => onNavigateToSettings?.('backup-export')}
+            className="py-3 px-3 bg-white hover:bg-emerald-100 active:bg-emerald-200 border border-emerald-300 text-emerald-900 rounded-2xl text-xs font-black tracking-wider flex items-center justify-center gap-1.5 transition-colors"
+          >
+            <SettingsIcon className="w-3.5 h-3.5 text-emerald-700" />
+            <span>Settings » {t.backupAndExportSection || 'Export CSV / JSON'}</span>
+            <ExternalLink className="w-3.5 h-3.5 text-emerald-700 ml-0.5" />
+          </button>
+        </div>
       </div>
 
       {/* OUTSTANDING CREDIT SECTION - Vibrant Orange Banner */}

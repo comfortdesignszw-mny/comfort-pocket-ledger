@@ -85,6 +85,7 @@ export default function App() {
   const [recordModalType, setRecordModalType] = useState<TransactionType>('sale');
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [selectedStockItem, setSelectedStockItem] = useState<StockItem | null>(null);
+  const [settingsTargetSection, setSettingsTargetSection] = useState<string | null>(null);
   
   // App frame view mode (Mobile Phone Frame vs Full Canvas)
   const [isPhoneFrame, setIsPhoneFrame] = useState<boolean>(true);
@@ -96,6 +97,13 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const t = translations[currentLanguage] || translations.en;
+
+  const handleNavigateToSettings = (section?: string) => {
+    if (section) {
+      setSettingsTargetSection(section);
+    }
+    setActiveTab('settings');
+  };
 
   const handleLanguageChange = (lang: SupportedLanguage) => {
     setCurrentLanguage(lang);
@@ -251,6 +259,8 @@ export default function App() {
             <HomeView
               onOpenRecordModal={handleOpenRecordModal}
               onNavigateToDebtors={() => setActiveTab('debtors')}
+              onNavigateToStock={() => setActiveTab('stock')}
+              onNavigateToSettings={handleNavigateToSettings}
               t={t}
             />
           )}
@@ -271,6 +281,7 @@ export default function App() {
               t={t}
               currentLanguage={currentLanguage}
               onLanguageChange={handleLanguageChange}
+              targetSection={settingsTargetSection}
             />
           )}
         </div>

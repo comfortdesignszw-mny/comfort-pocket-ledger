@@ -8,6 +8,7 @@
 
 import React, { useState } from 'react';
 import { Transaction } from '../types';
+import { getAllDebtorPayments } from '../db/storage';
 import { formatUsd, formatShortDate } from '../utils/formatters';
 
 interface DailySummary {
@@ -32,6 +33,7 @@ export const SummaryChart: React.FC<SummaryChartProps> = ({
   // Group transactions by calendar day for the past `daysCount` days
   const now = new Date();
   const dailyData: DailySummary[] = [];
+  const allDebtorPayments = getAllDebtorPayments();
 
   for (let i = daysCount - 1; i >= 0; i--) {
     const d = new Date(now);
@@ -41,9 +43,15 @@ export const SummaryChart: React.FC<SummaryChartProps> = ({
     const dayEnd = dayStart + 24 * 60 * 60 * 1000 - 1;
 
     const dayTx = transactions.filter((t) => t.createdAt >= dayStart && t.createdAt <= dayEnd);
-    const salesCents = dayTx
-      .filter((t) => t.type === 'sale')
+    const dayRepayments = allDebtorPayments.filter((p) => p.createdAt >= dayStart && p.createdAt <= dayEnd);
+
+    const directSalesCents = dayTx
+      .filter((t) => t.type === 'sale' && t.paymentMethod !== 'credit')
       .reduce((acc, t) => acc + t.amountUsd, 0);
+
+    const repaymentsCents = dayRepayments.reduce((acc, p) => acc + p.amountUsd, 0);
+    const salesCents = directSalesCents + repaymentsCents;
+
     const expensesCents = dayTx
       .filter((t) => t.type === 'expense')
       .reduce((acc, t) => acc + t.amountUsd, 0);

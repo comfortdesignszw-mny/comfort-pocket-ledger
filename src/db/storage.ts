@@ -347,6 +347,11 @@ export function deleteDebtorPayment(paymentId: string): boolean {
   return true;
 }
 
+export function getAllDebtorPayments(): DebtorPayment[] {
+  initDatabase();
+  return [...debtorPaymentsCache].sort((a, b) => b.createdAt - a.createdAt);
+}
+
 function persistDebtors() {
   try {
     localStorage.setItem(STORAGE_KEYS.DEBTORS, JSON.stringify(debtorsCache));
@@ -453,6 +458,28 @@ export function decrementStockQuantity(id: string, quantitySold: number): StockI
   persistStock();
   notifySubscribers();
   return updatedItem;
+}
+
+export function decrementStockForItems(items: Array<{ stockItemId?: string | null; quantity: number }>): void {
+  initDatabase();
+  let hasChanges = false;
+  items.forEach(({ stockItemId, quantity }) => {
+    if (stockItemId && quantity > 0) {
+      const idx = stockItemsCache.findIndex((s) => s.id === stockItemId);
+      if (idx >= 0) {
+        const currentQty = stockItemsCache[idx].quantityOnHand || 0;
+        stockItemsCache[idx] = {
+          ...stockItemsCache[idx],
+          quantityOnHand: Math.max(0, currentQty - quantity),
+        };
+        hasChanges = true;
+      }
+    }
+  });
+  if (hasChanges) {
+    persistStock();
+    notifySubscribers();
+  }
 }
 
 export function deleteStockItem(id: string): boolean {
@@ -583,14 +610,18 @@ export function exportDailyTransactionsCsv(targetTimestamp?: number): void {
     (tx) => tx.createdAt >= dayStart && tx.createdAt <= dayEnd
   ).sort((a, b) => a.createdAt - b.createdAt);
 
+  const dailyPayments = debtorPaymentsCache.filter(
+    (p) => p.createdAt >= dayStart && p.createdAt <= dayEnd
+  ).sort((a, b) => a.createdAt - b.createdAt);
+
   const debtors = getAllDebtors();
   const debtorMap = new Map(debtors.map((d) => [d.id, d.name]));
 
-  let totalSalesCents = 0;
-  let totalExpensesCents = 0;
   let cashSalesCents = 0;
   let ecocashSalesCents = 0;
   let creditSalesCents = 0;
+  let debtorRepaymentsCents = 0;
+  let totalExpensesCents = 0;
 
   let csvContent = `COMFORT POCKET LEDGER - DAILY SALES LOG FOR ${dateIso}\n`;
   csvContent += `Business:,"${vendorCache?.businessName || 'Market Trader'}"\n`;
@@ -599,16 +630,25 @@ export function exportDailyTransactionsCsv(targetTimestamp?: number): void {
 
   csvContent += 'Time,Type,Amount (USD),Payment/Category,Customer (Debtor),Description,Notes\n';
 
+  // Merge transactions and debtor payments in chronological order
+  const combinedEntries: Array<{
+    createdAt: number;
+    timeStr: string;
+    type: string;
+    amountUsd: number;
+    paymentOrCategory: string;
+    debtorName: string;
+    description: string;
+    notes: string;
+  }> = [];
+
   dailyTx.forEach((tx) => {
     const d = new Date(tx.createdAt);
     const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const debtorName = tx.debtorId ? (debtorMap.get(tx.debtorId) || 'Unknown') : '';
+    const debtorName = tx.debtorId ? (debtorMap.get(tx.debtorId) || 'Customer') : '';
     const catOrMethod = tx.type === 'expense' ? (tx.category || 'Expense') : tx.paymentMethod.toUpperCase();
-    const cleanDesc = (tx.description || '').replace(/"/g, '""');
-    const cleanNotes = (tx.notes || '').replace(/"/g, '""');
-
+    
     if (tx.type === 'sale') {
-      totalSalesCents += tx.amountUsd;
       if (tx.paymentMethod === 'cash') cashSalesCents += tx.amountUsd;
       else if (tx.paymentMethod === 'ecocash') ecocashSalesCents += tx.amountUsd;
       else if (tx.paymentMethod === 'credit') creditSalesCents += tx.amountUsd;
@@ -616,18 +656,56 @@ export function exportDailyTransactionsCsv(targetTimestamp?: number): void {
       totalExpensesCents += tx.amountUsd;
     }
 
-    csvContent += `"${timeStr}","${tx.type.toUpperCase()}","${(tx.amountUsd / 100).toFixed(2)}","${catOrMethod}","${debtorName}","${cleanDesc}","${cleanNotes}"\n`;
+    combinedEntries.push({
+      createdAt: tx.createdAt,
+      timeStr,
+      type: tx.type.toUpperCase(),
+      amountUsd: tx.amountUsd,
+      paymentOrCategory: catOrMethod,
+      debtorName,
+      description: tx.description || '',
+      notes: tx.notes || '',
+    });
   });
 
-  const netProfitCents = totalSalesCents - totalExpensesCents;
+  dailyPayments.forEach((p) => {
+    const d = new Date(p.createdAt);
+    const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const debtorName = debtorMap.get(p.debtorId) || 'Customer';
+    debtorRepaymentsCents += p.amountUsd;
+
+    combinedEntries.push({
+      createdAt: p.createdAt,
+      timeStr,
+      type: 'DEBT_REPAYMENT',
+      amountUsd: p.amountUsd,
+      paymentOrCategory: 'CASH (REPAID)',
+      debtorName,
+      description: `Debt Repayment received from ${debtorName}`,
+      notes: p.notes || '',
+    });
+  });
+
+  combinedEntries.sort((a, b) => a.createdAt - b.createdAt);
+
+  combinedEntries.forEach((entry) => {
+    const cleanDesc = entry.description.replace(/"/g, '""');
+    const cleanNotes = entry.notes.replace(/"/g, '""');
+    csvContent += `"${entry.timeStr}","${entry.type}","${(entry.amountUsd / 100).toFixed(2)}","${entry.paymentOrCategory}","${entry.debtorName}","${cleanDesc}","${cleanNotes}"\n`;
+  });
+
+  // Collected Daily Sales = Cash Sales + EcoCash Sales + Debtor Repayments Received Today
+  const totalCollectedDailySalesCents = cashSalesCents + ecocashSalesCents + debtorRepaymentsCents;
+  const netProfitCents = totalCollectedDailySalesCents - totalExpensesCents;
 
   csvContent += '\n--- DAILY RECONCILIATION SUMMARY ---\n';
-  csvContent += `Total Sales (USD),${(totalSalesCents / 100).toFixed(2)}\n`;
+  csvContent += `Collected Daily Sales (USD),${(totalCollectedDailySalesCents / 100).toFixed(2)}\n`;
+  csvContent += `Cash Sales (USD),${(cashSalesCents / 100).toFixed(2)}\n`;
+  csvContent += `EcoCash Sales (USD),${(ecocashSalesCents / 100).toFixed(2)}\n`;
+  csvContent += `Debt Repayments Collected (USD),${(debtorRepaymentsCents / 100).toFixed(2)}\n`;
   csvContent += `Total Expenses (USD),${(totalExpensesCents / 100).toFixed(2)}\n`;
   csvContent += `Net Profit/Loss (USD),${(netProfitCents / 100).toFixed(2)}\n`;
-  csvContent += `Cash Collected (USD),${(cashSalesCents / 100).toFixed(2)}\n`;
-  csvContent += `EcoCash Collected (USD),${(ecocashSalesCents / 100).toFixed(2)}\n`;
-  csvContent += `Credit Sales Given (USD),${(creditSalesCents / 100).toFixed(2)}\n`;
+  csvContent += `Credit Sales Recorded (Debtors A/C) (USD),${(creditSalesCents / 100).toFixed(2)}\n`;
 
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
@@ -651,8 +729,32 @@ export function exportDailyTransactionsJson(targetTimestamp?: number): void {
     (tx) => tx.createdAt >= dayStart && tx.createdAt <= dayEnd
   ).sort((a, b) => a.createdAt - b.createdAt);
 
-  const totalSalesCents = dailyTx.filter((t) => t.type === 'sale').reduce((acc, t) => acc + t.amountUsd, 0);
-  const totalExpensesCents = dailyTx.filter((t) => t.type === 'expense').reduce((acc, t) => acc + t.amountUsd, 0);
+  const dailyPayments = debtorPaymentsCache.filter(
+    (p) => p.createdAt >= dayStart && p.createdAt <= dayEnd
+  ).sort((a, b) => a.createdAt - b.createdAt);
+
+  let cashSalesCents = 0;
+  let ecocashSalesCents = 0;
+  let creditSalesCents = 0;
+  let debtorRepaymentsCents = 0;
+  let totalExpensesCents = 0;
+
+  dailyTx.forEach((tx) => {
+    if (tx.type === 'sale') {
+      if (tx.paymentMethod === 'cash') cashSalesCents += tx.amountUsd;
+      else if (tx.paymentMethod === 'ecocash') ecocashSalesCents += tx.amountUsd;
+      else if (tx.paymentMethod === 'credit') creditSalesCents += tx.amountUsd;
+    } else {
+      totalExpensesCents += tx.amountUsd;
+    }
+  });
+
+  dailyPayments.forEach((p) => {
+    debtorRepaymentsCents += p.amountUsd;
+  });
+
+  const totalCollectedDailySalesCents = cashSalesCents + ecocashSalesCents + debtorRepaymentsCents;
+  const netProfitCents = totalCollectedDailySalesCents - totalExpensesCents;
 
   const dailyExport = {
     logType: 'Daily Sales & Expense Log',
@@ -660,12 +762,18 @@ export function exportDailyTransactionsJson(targetTimestamp?: number): void {
     exportedAt: new Date().toISOString(),
     vendor: vendorCache,
     summary: {
-      totalSalesUsd: totalSalesCents / 100,
+      collectedDailySalesUsd: totalCollectedDailySalesCents / 100,
+      cashSalesUsd: cashSalesCents / 100,
+      ecocashSalesUsd: ecocashSalesCents / 100,
+      debtRepaymentsCollectedUsd: debtorRepaymentsCents / 100,
+      creditSalesRecordedUsd: creditSalesCents / 100,
       totalExpensesUsd: totalExpensesCents / 100,
-      netProfitUsd: (totalSalesCents - totalExpensesCents) / 100,
-      totalRecords: dailyTx.length,
+      netProfitUsd: netProfitCents / 100,
+      totalTransactionsCount: dailyTx.length,
+      totalRepaymentsCount: dailyPayments.length,
     },
     transactions: dailyTx,
+    debtorRepayments: dailyPayments,
   };
 
   const jsonString = JSON.stringify(dailyExport, null, 2);

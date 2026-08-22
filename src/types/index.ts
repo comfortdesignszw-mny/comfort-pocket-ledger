@@ -41,6 +41,17 @@ export interface Vendor {
   createdAt: number;
 }
 
+export interface TransactionLineItem {
+  id: string;
+  stockItemId?: string | null;
+  name: string;
+  quantity: number;
+  unitPriceUsd: number; // in integer USD cents
+  totalUsd: number; // in integer USD cents (quantity * unitPriceUsd)
+  unit?: string; // e.g. "kg", "crate", "item", "bottle", "packet"
+  barcode?: string | null;
+}
+
 export interface Transaction {
   id: string;
   type: TransactionType;
@@ -54,6 +65,8 @@ export interface Transaction {
   stockItemId?: string | null;
   quantitySold?: number | null;
   unitPriceUsd?: number | null;
+  /** Itemized list of products in this sale / receipt */
+  items?: TransactionLineItem[];
   createdAt: number; // Unix timestamp ms
   notes?: string | null;
 }

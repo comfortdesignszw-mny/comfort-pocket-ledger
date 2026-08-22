@@ -24,12 +24,17 @@ export function generateSaleReceiptPdf(
     customer = debtors.find((d) => d.id === transaction.debtorId) || null;
   }
 
+  const items = transaction.items && transaction.items.length > 0 ? transaction.items : null;
+  const itemCount = items ? items.length : 1;
+
+  // Calculate needed receipt height dynamically
+  const calculatedHeight = Math.max(160, 115 + (itemCount * 12) + (transaction.notes ? 10 : 0));
+
   // Create an 80mm width standard thermal / mobile voucher receipt format
-  // (80mm width x 160mm height, compact and printable on thermal or standard PDF viewers)
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
-    format: [80, 160],
+    format: [80, calculatedHeight],
   });
 
   const pageWidth = 80;
@@ -131,26 +136,53 @@ export function generateSaleReceiptPdf(
   doc.setTextColor(79, 70, 229);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
-  doc.text('ITEM / DESCRIPTION', 6, y);
-  doc.text('AMOUNT', pageWidth - 6, y, { align: 'right' });
+  doc.text('ITEM & QUANTITY', 6, y);
+  doc.text('TOTAL', pageWidth - 6, y, { align: 'right' });
   y += 2.5;
 
   doc.setDrawColor(220, 220, 220);
   doc.setLineWidth(0.2);
   doc.line(6, y, pageWidth - 6, y);
-  y += 4.5;
+  y += 4;
 
-  // Transaction Items / Description
+  // Render individual items
   doc.setTextColor(30, 30, 30);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
 
-  const desc = transaction.description || 'General Goods / Sale';
-  const splitDesc = doc.splitTextToSize(desc, 46);
-  doc.text(splitDesc, 6, y);
-  doc.text(formatUsd(transaction.amountUsd), pageWidth - 6, y, { align: 'right' });
+  if (items && items.length > 0) {
+    items.forEach((item, index) => {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      const itemName = `${index + 1}. ${item.name}${item.unit ? ` (${item.unit})` : ''}`;
+      const splitName = doc.splitTextToSize(itemName, 48);
+      doc.text(splitName, 6, y);
+      
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8);
+      doc.text(formatUsd(item.totalUsd), pageWidth - 6, y, { align: 'right' });
+      
+      y += Math.max(splitName.length * 3.5, 3.5);
 
-  y += Math.max(splitDesc.length * 4, 6);
+      // Sub-line showing Qty x Unit Price
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.5);
+      doc.setTextColor(100, 100, 100);
+      const qtyPriceText = `${item.quantity} x ${formatUsd(item.unitPriceUsd)}${item.barcode ? ` [${item.barcode}]` : ''}`;
+      doc.text(qtyPriceText, 8, y);
+      doc.setTextColor(30, 30, 30);
+      
+      y += 4.5;
+    });
+  } else {
+    // Single item fallback
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    const desc = transaction.description || 'General Goods / Sale';
+    const splitDesc = doc.splitTextToSize(desc, 46);
+    doc.text(splitDesc, 6, y);
+    doc.text(formatUsd(transaction.amountUsd), pageWidth - 6, y, { align: 'right' });
+    y += Math.max(splitDesc.length * 4, 6);
+  }
 
   if (transaction.notes) {
     doc.setFontSize(6.5);
@@ -165,6 +197,7 @@ export function generateSaleReceiptPdf(
   y += 2;
   doc.setDrawColor(79, 70, 229);
   doc.setLineWidth(0.4);
+  doc.setLineDashPattern([], 0);
   doc.line(6, y, pageWidth - 6, y);
   y += 5;
 

@@ -11,7 +11,7 @@
  * - Danger zone / data reset
  */
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Store,
   Lock,
@@ -81,11 +81,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [pinError, setPinError] = useState('');
 
   // Backup notice feedback
-  const [backupToast, setBackupToast] = useState(false);
+  const [backupToast, setBackupToast] = useState<string | null>(null);
   const [seedToast, setSeedToast] = useState<string | null>(null);
 
   const transactionsCount = getAllTransactions().length;
   const debtorsCount = getAllDebtors().length;
+
+  useEffect(() => {
+    if (targetSection === 'backup-export' || targetSection === 'export-card') {
+      const el = document.getElementById('backup-and-export-section');
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }
+  }, [targetSection]);
 
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
@@ -133,14 +142,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const handleExportCsv = () => {
     exportDataAsCsv();
-    setBackupToast(true);
-    setTimeout(() => setBackupToast(false), 3500);
+    setBackupToast(t.backupSuccess);
+    setTimeout(() => setBackupToast(null), 3500);
   };
 
   const handleExportJson = () => {
     exportFullJsonBackup();
-    setBackupToast(true);
-    setTimeout(() => setBackupToast(false), 3500);
+    setBackupToast(t.backupSuccess);
+    setTimeout(() => setBackupToast(null), 3500);
+  };
+
+  const handleExportDailyCsv = () => {
+    exportDailyTransactionsCsv();
+    setBackupToast("Today's Daily Sales Log downloaded as CSV!");
+    setTimeout(() => setBackupToast(null), 3500);
+  };
+
+  const handleExportDailyJson = () => {
+    exportDailyTransactionsJson();
+    setBackupToast("Today's Daily Sales Log downloaded as JSON!");
+    setTimeout(() => setBackupToast(null), 3500);
   };
 
   const handleSeed = (count: number) => {
@@ -166,7 +187,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       {backupToast && (
         <div className="p-3 bg-emerald-600 text-white rounded-2xl text-xs font-bold flex items-center gap-2 shadow-lg animate-in fade-in duration-200">
           <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{t.backupSuccess}</span>
+          <span>{backupToast}</span>
         </div>
       )}
 
@@ -513,35 +534,88 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       </div>
 
       {/* Offline Data Export & Backup (CSV & JSON) */}
-      <div className="bg-white p-4 rounded-3xl border border-slate-200 shadow-2xs space-y-3" id="export-card">
+      <div
+        className={`bg-white p-4 rounded-3xl border shadow-2xs space-y-4 transition-all ${
+          targetSection === 'backup-export'
+            ? 'border-indigo-500 ring-2 ring-indigo-500/30'
+            : 'border-slate-200'
+        }`}
+        id="backup-and-export-section"
+      >
         <div className="flex items-center gap-2">
           <Download className="w-5 h-5 text-slate-700" />
           <div>
-            <h3 className="font-bold text-sm text-slate-900">{t.exportData}</h3>
+            <h3 className="font-bold text-sm text-slate-900">{t.backupAndExportSection || t.exportData}</h3>
             <p className="text-xs text-slate-500">{t.exportDataDescription}</p>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-          <button
-            type="button"
-            id="export-csv-btn"
-            onClick={handleExportCsv}
-            className="py-3 px-4 bg-emerald-50 hover:bg-emerald-100 active:bg-emerald-200 border border-emerald-200 text-emerald-900 rounded-2xl text-xs font-bold flex items-center justify-center gap-2 transition-colors"
-          >
-            <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
-            <span>{t.exportCsv}</span>
-          </button>
+        {/* Section 1: Today's Daily Sales Logs */}
+        <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-3 space-y-2">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-950">
+              <Calendar className="w-4 h-4 text-emerald-700" />
+              <span>{t.dailySalesLogs}</span>
+            </div>
+            <span className="text-[10px] font-bold px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded-full">
+              Today's Log
+            </span>
+          </div>
+          <p className="text-[11px] text-emerald-800">
+            {t.endOfDayPrompt}
+          </p>
 
-          <button
-            type="button"
-            id="export-json-btn"
-            onClick={handleExportJson}
-            className="py-3 px-4 bg-blue-50 hover:bg-blue-100 active:bg-blue-200 border border-blue-200 text-blue-900 rounded-2xl text-xs font-bold flex items-center justify-center gap-2 transition-colors"
-          >
-            <Database className="w-4 h-4 text-blue-700" />
-            <span>{t.exportJson}</span>
-          </button>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+            <button
+              type="button"
+              id="export-daily-csv-btn"
+              onClick={handleExportDailyCsv}
+              className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors shadow-xs"
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              <span>{t.downloadTodaysCsv}</span>
+            </button>
+
+            <button
+              type="button"
+              id="export-daily-json-btn"
+              onClick={handleExportDailyJson}
+              className="py-2.5 px-3 bg-white hover:bg-emerald-100 active:bg-emerald-200 border border-emerald-300 text-emerald-900 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+            >
+              <Database className="w-4 h-4 text-emerald-700" />
+              <span>{t.downloadTodaysJson}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Section 2: Full Database Backup */}
+        <div className="space-y-2 pt-1">
+          <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+            <Database className="w-3.5 h-3.5 text-slate-600" />
+            <span>{t.fullDatabaseBackup}</span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <button
+              type="button"
+              id="export-csv-btn"
+              onClick={handleExportCsv}
+              className="py-2.5 px-3 bg-slate-50 hover:bg-slate-100 active:bg-slate-200 border border-slate-200 text-slate-800 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+            >
+              <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
+              <span>{t.exportCsv}</span>
+            </button>
+
+            <button
+              type="button"
+              id="export-json-btn"
+              onClick={handleExportJson}
+              className="py-2.5 px-3 bg-slate-50 hover:bg-slate-100 active:bg-slate-200 border border-slate-200 text-slate-800 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+            >
+              <Database className="w-4 h-4 text-blue-700" />
+              <span>{t.exportJson}</span>
+            </button>
+          </div>
         </div>
       </div>
 
