@@ -108,6 +108,8 @@ export interface Translations {
   outOfStock: string;
   needsRestock: string;
   healthyStock: string;
+  stockSuggestions: string;
+  noStockPrompt: string;
 }
 
 export const translations: Record<SupportedLanguage, Translations> = {
@@ -211,6 +213,8 @@ export const translations: Record<SupportedLanguage, Translations> = {
     outOfStock: "Out of Stock",
     needsRestock: "Needs Restocking",
     healthyStock: "Healthy Stock",
+    stockSuggestions: "Your Stock Products (Quick Select)",
+    noStockPrompt: "No stock products saved on this device yet.",
   },
   sn: {
     appName: "Bhuku Rangu reMari",
@@ -312,6 +316,8 @@ export const translations: Record<SupportedLanguage, Translations> = {
     outOfStock: "Stock Yapera",
     needsRestock: "Inoda Kuwedzerwa",
     healthyStock: "Stock Yakanaka",
+    stockSuggestions: "Zvinhu ZvemuStock Yenyu",
+    noStockPrompt: "Hausati wachengeta zvinhu muStock pafoni ino.",
   },
   nd: {
     appName: "Ibhuku Lemali Esikhwameni",
@@ -413,5 +419,7 @@ export const translations: Record<SupportedLanguage, Translations> = {
     outOfStock: "Impahla Ipelile",
     needsRestock: "Idinga Ukwengezwa",
     healthyStock: "Impahla Eqondileyo",
+    stockSuggestions: "Impahla Yasesitokweni Sakho",
+    noStockPrompt: "Awukagcini impahla esitokweni kulefowuni.",
   }
 };

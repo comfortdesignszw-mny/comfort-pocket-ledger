@@ -26,6 +26,7 @@ import {
   Package,
   Layers,
   Sparkles,
+  Search,
 } from 'lucide-react';
 import {
   Transaction,
@@ -39,6 +40,7 @@ import {
 import {
   saveTransaction,
   getAllDebtors,
+  getAllStockItems,
   createDebtor,
   findStockItemByBarcode,
   findStockItemById,
@@ -129,6 +131,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
 
   // Inline debtor search / creation state
   const [debtorSearch, setDebtorSearch] = useState<string>('');
+  const [stockSearch, setStockSearch] = useState<string>('');
   const [isAddingNewDebtor, setIsAddingNewDebtor] = useState<boolean>(false);
   const [newDebtorName, setNewDebtorName] = useState<string>('');
   const [newDebtorPhone, setNewDebtorPhone] = useState<string>('');
@@ -138,6 +141,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
   useEffect(() => {
     if (initialStockItem) {
       applyStockItem(initialStockItem);
+      setSelectedItemIds([initialStockItem.id]);
     }
   }, [initialStockItem]);
 
@@ -149,6 +153,19 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
     setSaleQuantity(1);
     setAmountStr((unitPrice / 100).toFixed(2));
     setType('sale');
+  };
+
+  const handleSelectStockProduct = (item: StockItem) => {
+    if (linkedStockItem?.id === item.id) {
+      // Deselect / detach
+      handleDetachStockItem();
+      setDescription('');
+      setSelectedItemIds([]);
+      setAmountStr('');
+    } else {
+      applyStockItem(item);
+      setSelectedItemIds([item.id]);
+    }
   };
 
   const handleBarcodeScanned = (scannedCode: string) => {
@@ -190,6 +207,13 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
   const debtorsList: DebtorWithBalance[] = getAllDebtors();
   const filteredDebtors = debtorsList.filter((d) =>
     d.name.toLowerCase().includes(debtorSearch.toLowerCase())
+  );
+
+  const localStockItems: StockItem[] = getAllStockItems();
+  const filteredStockItems = localStockItems.filter((item) =>
+    item.name.toLowerCase().includes(stockSearch.toLowerCase()) ||
+    (item.barcode && item.barcode.includes(stockSearch)) ||
+    (item.category && item.category.toLowerCase().includes(stockSearch.toLowerCase()))
   );
 
   const availableQuickItems = type === 'sale' ? COMMON_SALE_ITEMS : COMMON_EXPENSE_ITEMS;
@@ -550,72 +574,252 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
             </div>
           )}
 
-          {/* Quick Items for Multi-Selection Description & Pricing (when not linked to specific stock item) */}
-          {!linkedStockItem && (
-            <div className="space-y-2" id="quick-tags-section">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
-                  <Tag className="w-3.5 h-3.5 text-indigo-600" />
-                  <span>{t.quickTags} (Select multiple):</span>
-                </div>
-                {selectedCount > 0 && (
-                  <div className="flex items-center gap-2">
-                    <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-200">
-                      {selectedCount} item{selectedCount > 1 ? 's' : ''} marked
-                    </span>
+          {/* Quick Items for Fast Selection & Pricing */}
+          <div className="space-y-2" id="quick-tags-section">
+            {type === 'sale' && localStockItems.length > 0 ? (
+              /* DYNAMIC LOCAL STOCK ITEMS (Per-user on device) */
+              <>
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                    <Package className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>{t.stockSuggestions} ({localStockItems.length}):</span>
+                  </div>
+                  {linkedStockItem && (
                     <button
                       type="button"
-                      onClick={handleClearSelectedItems}
+                      id="detach-quick-stock-btn"
+                      onClick={() => {
+                        handleDetachStockItem();
+                        setDescription('');
+                        setSelectedItemIds([]);
+                        setAmountStr('');
+                      }}
                       className="text-[11px] text-slate-500 hover:text-rose-600 font-semibold flex items-center gap-0.5 underline"
                     >
-                      <RotateCcw className="w-3 h-3" /> Clear
+                      <RotateCcw className="w-3 h-3" /> Deselect
                     </button>
+                  )}
+                </div>
+
+                {localStockItems.length > 4 && (
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      id="search-quick-stock-input"
+                      value={stockSearch}
+                      onChange={(e) => setStockSearch(e.target.value)}
+                      placeholder="Search your stock products..."
+                      className="w-full pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-1 focus:ring-emerald-500"
+                    />
                   </div>
                 )}
-              </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-36 overflow-y-auto p-1 bg-slate-50 border border-slate-200 rounded-2xl">
-                {availableQuickItems.map((item) => {
-                  const isSelected = selectedItemIds.includes(item.id);
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      id={`quick-item-btn-${item.id}`}
-                      onClick={() => handleToggleItem(item)}
-                      className={`px-2.5 py-2 rounded-xl text-xs font-semibold border flex items-center justify-between gap-1 transition-all touch-manipulation text-left ${
-                        isSelected
-                          ? type === 'sale'
-                            ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs ring-1 ring-emerald-500'
-                            : 'bg-rose-600 text-white border-rose-700 shadow-xs ring-1 ring-rose-500'
-                          : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-100 hover:border-slate-300'
-                      }`}
-                    >
-                      <span className="truncate flex items-center gap-1">
-                        {isSelected ? (
-                          <Check className="w-3.5 h-3.5 shrink-0 stroke-[3]" />
-                        ) : (
-                          <Plus className="w-3 h-3 shrink-0 opacity-40" />
-                        )}
-                        <span className="truncate">{item.name}</span>
-                      </span>
-                      {item.defaultPriceCents && (
-                        <span
-                          className={`text-[10px] font-mono shrink-0 px-1 py-0.5 rounded ${
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-40 overflow-y-auto p-1.5 bg-slate-50 border border-slate-200 rounded-2xl">
+                  {filteredStockItems.length === 0 ? (
+                    <div className="col-span-2 sm:col-span-3 p-3 text-center text-xs text-slate-500">
+                      No stock product found matching "{stockSearch}"
+                    </div>
+                  ) : (
+                    filteredStockItems.map((item) => {
+                      const isSelected = linkedStockItem?.id === item.id;
+                      const qtyOnHand = item.quantityOnHand ?? 0;
+                      const threshold = item.lowStockThreshold ?? 5;
+                      const isOutOfStock = qtyOnHand <= 0;
+                      const isLowStock = !isOutOfStock && qtyOnHand <= threshold;
+
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          id={`quick-stock-item-${item.id}`}
+                          onClick={() => handleSelectStockProduct(item)}
+                          className={`p-2 rounded-xl text-xs font-semibold border flex flex-col justify-between gap-1 transition-all touch-manipulation text-left ${
                             isSelected
-                              ? 'bg-black/20 text-white font-bold'
-                              : 'bg-slate-100 text-slate-600'
+                              ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs ring-2 ring-emerald-500/50'
+                              : isOutOfStock
+                              ? 'bg-slate-100/80 text-slate-500 border-slate-200 hover:bg-slate-200/70'
+                              : isLowStock
+                              ? 'bg-amber-50 text-slate-900 border-amber-300 hover:bg-amber-100/80'
+                              : 'bg-white text-slate-800 border-slate-200 hover:bg-emerald-50/50 hover:border-emerald-300'
                           }`}
                         >
-                          {formatUsd(item.defaultPriceCents)}
+                          <div className="flex items-start justify-between gap-1 w-full">
+                            <span className="font-bold truncate flex-1 leading-snug">
+                              {item.name}
+                            </span>
+                            {isSelected ? (
+                              <Check className="w-3.5 h-3.5 shrink-0 stroke-[3] text-white" />
+                            ) : (
+                              <Plus className="w-3 h-3 shrink-0 opacity-40" />
+                            )}
+                          </div>
+
+                          <div className="flex items-center justify-between gap-1 w-full text-[10px] mt-0.5">
+                            <span
+                              className={`font-mono font-bold px-1 py-0.5 rounded ${
+                                isSelected
+                                  ? 'bg-black/20 text-white'
+                                  : 'bg-slate-100 text-emerald-800 font-bold'
+                              }`}
+                            >
+                              {item.sellingPriceUsd ? formatUsd(item.sellingPriceUsd) : '$0.00'}
+                            </span>
+
+                            <span
+                              className={`font-medium truncate ${
+                                isSelected
+                                  ? 'text-emerald-100'
+                                  : isOutOfStock
+                                  ? 'text-rose-600 font-bold'
+                                  : isLowStock
+                                  ? 'text-amber-700 font-bold'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              {isOutOfStock
+                                ? 'Out of stock'
+                                : `${qtyOnHand} ${item.unit}`}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </>
+            ) : type === 'sale' ? (
+              /* Fallback Default Market Items if Stock is empty */
+              <>
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                    <Tag className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>{t.quickTags} (Default Suggestions):</span>
+                  </div>
+                  {selectedCount > 0 && (
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                        {selectedCount} item{selectedCount > 1 ? 's' : ''} marked
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleClearSelectedItems}
+                        className="text-[11px] text-slate-500 hover:text-rose-600 font-semibold flex items-center gap-0.5 underline"
+                      >
+                        <RotateCcw className="w-3 h-3" /> Clear
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="text-[11px] text-slate-500 bg-amber-50/70 border border-amber-200 p-2 rounded-xl">
+                  💡 {t.noStockPrompt} Add products in the Stock Tracker to see your custom stock items here.
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-36 overflow-y-auto p-1 bg-slate-50 border border-slate-200 rounded-2xl">
+                  {COMMON_SALE_ITEMS.map((item) => {
+                    const isSelected = selectedItemIds.includes(item.id);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        id={`quick-item-btn-${item.id}`}
+                        onClick={() => handleToggleItem(item)}
+                        className={`px-2.5 py-2 rounded-xl text-xs font-semibold border flex items-center justify-between gap-1 transition-all touch-manipulation text-left ${
+                          isSelected
+                            ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs ring-1 ring-emerald-500'
+                            : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-100 hover:border-slate-300'
+                        }`}
+                      >
+                        <span className="truncate flex items-center gap-1">
+                          {isSelected ? (
+                            <Check className="w-3.5 h-3.5 shrink-0 stroke-[3]" />
+                          ) : (
+                            <Plus className="w-3 h-3 shrink-0 opacity-40" />
+                          )}
+                          <span className="truncate">{item.name}</span>
                         </span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+                        {item.defaultPriceCents && (
+                          <span
+                            className={`text-[10px] font-mono shrink-0 px-1 py-0.5 rounded ${
+                              isSelected
+                                ? 'bg-black/20 text-white font-bold'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {formatUsd(item.defaultPriceCents)}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            ) : (
+              /* Expense Quick Items */
+              <>
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                    <Tag className="w-3.5 h-3.5 text-rose-600" />
+                    <span>{t.quickTags} (Select multiple):</span>
+                  </div>
+                  {selectedCount > 0 && (
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-200">
+                        {selectedCount} item{selectedCount > 1 ? 's' : ''} marked
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleClearSelectedItems}
+                        className="text-[11px] text-slate-500 hover:text-rose-600 font-semibold flex items-center gap-0.5 underline"
+                      >
+                        <RotateCcw className="w-3 h-3" /> Clear
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-36 overflow-y-auto p-1 bg-slate-50 border border-slate-200 rounded-2xl">
+                  {COMMON_EXPENSE_ITEMS.map((item) => {
+                    const isSelected = selectedItemIds.includes(item.id);
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        id={`quick-item-btn-${item.id}`}
+                        onClick={() => handleToggleItem(item)}
+                        className={`px-2.5 py-2 rounded-xl text-xs font-semibold border flex items-center justify-between gap-1 transition-all touch-manipulation text-left ${
+                          isSelected
+                            ? 'bg-rose-600 text-white border-rose-700 shadow-xs ring-1 ring-rose-500'
+                            : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-100 hover:border-slate-300'
+                        }`}
+                      >
+                        <span className="truncate flex items-center gap-1">
+                          {isSelected ? (
+                            <Check className="w-3.5 h-3.5 shrink-0 stroke-[3]" />
+                          ) : (
+                            <Plus className="w-3 h-3 shrink-0 opacity-40" />
+                          )}
+                          <span className="truncate">{item.name}</span>
+                        </span>
+                        {item.defaultPriceCents && (
+                          <span
+                            className={`text-[10px] font-mono shrink-0 px-1 py-0.5 rounded ${
+                              isSelected
+                                ? 'bg-black/20 text-white font-bold'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {formatUsd(item.defaultPriceCents)}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </div>
 
           {/* Description Text Input */}
           <div className="space-y-1" id="description-input-section">
