@@ -82,6 +82,7 @@ export interface StockItem {
   costPriceUsd?: number | null; // Cost price in integer cents
   sellingPriceUsd?: number | null; // Default selling price in integer cents
   quantityOnHand?: number | null;
+  lowStockThreshold?: number | null; // Custom threshold when quantityOnHand triggers low-stock alert
   lastRestockedAt?: number | null;
   category?: string | null;
 }

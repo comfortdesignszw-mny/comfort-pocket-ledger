@@ -497,12 +497,16 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                   className={`text-xs px-2.5 py-1.5 rounded-xl font-medium flex items-center justify-between ${
                     isStockInsufficient
                       ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                      : remainingStockAfterSale <= (linkedStockItem.lowStockThreshold ?? 5)
+                      ? 'bg-amber-100 text-amber-900 border border-amber-300'
                       : 'bg-indigo-100/70 text-indigo-900'
                   }`}
                 >
                   <span>
                     {isStockInsufficient
                       ? `⚠️ Warning: Selling ${saleQuantity}, only ${currentStockOnHand} in stock!`
+                      : remainingStockAfterSale <= (linkedStockItem.lowStockThreshold ?? 5)
+                      ? `⚠️ Low Stock Alert: ${remainingStockAfterSale} ${linkedStockItem.unit} remaining after sale (Alert at ≤${linkedStockItem.lowStockThreshold ?? 5})`
                       : `Inventory after sale: ${remainingStockAfterSale} ${linkedStockItem.unit} remaining`}
                   </span>
                 </div>

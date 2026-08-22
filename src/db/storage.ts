@@ -397,6 +397,7 @@ export function saveStockItem(item: Omit<StockItem, 'id'> & { id?: string }): St
     barcode: item.barcode?.trim() || null,
     costPriceUsd: item.costPriceUsd !== undefined ? item.costPriceUsd : null,
     sellingPriceUsd: item.sellingPriceUsd !== undefined ? item.sellingPriceUsd : null,
+    lowStockThreshold: item.lowStockThreshold !== undefined ? item.lowStockThreshold : 5,
     category: item.category || null,
     lastRestockedAt: item.lastRestockedAt || Date.now(),
   };
@@ -811,7 +812,7 @@ function seedInitialStarterData() {
   // Repayment from Baba Tinashe
   recordDebtorPayment(d2.id, 200, 'Gave $2 cash after morning kombi trip', now - 5 * 3600000);
 
-  // Initial stock items with standard barcodes & prices
+  // Initial stock items with standard barcodes, prices & customized low-stock alert thresholds
   saveStockItem({
     name: 'Cooking Oil 2L (Pure Drop)',
     barcode: '600100000001',
@@ -820,6 +821,7 @@ function seedInitialStarterData() {
     costPriceUsd: 380,
     sellingPriceUsd: 450,
     quantityOnHand: 14,
+    lowStockThreshold: 5,
   });
   saveStockItem({
     name: 'Tomatoes (Wooden Crate)',
@@ -828,7 +830,8 @@ function seedInitialStarterData() {
     category: 'Stock/Restock',
     costPriceUsd: 1500,
     sellingPriceUsd: 2000,
-    quantityOnHand: 3,
+    quantityOnHand: 2, // Low stock since <= 3 threshold
+    lowStockThreshold: 3,
   });
   saveStockItem({
     name: 'Sugar 2kg (Gold Star)',
@@ -838,6 +841,7 @@ function seedInitialStarterData() {
     costPriceUsd: 210,
     sellingPriceUsd: 260,
     quantityOnHand: 20,
+    lowStockThreshold: 8,
   });
   saveStockItem({
     name: 'Eggs (30-egg crate)',
@@ -846,7 +850,8 @@ function seedInitialStarterData() {
     category: 'Stock/Restock',
     costPriceUsd: 380,
     sellingPriceUsd: 450,
-    quantityOnHand: 6,
+    quantityOnHand: 3, // Low stock since <= 4 threshold
+    lowStockThreshold: 4,
   });
   saveStockItem({
     name: 'Econet Airtime $1 USD',
@@ -856,5 +861,6 @@ function seedInitialStarterData() {
     costPriceUsd: 90,
     sellingPriceUsd: 100,
     quantityOnHand: 45,
+    lowStockThreshold: 15,
   });
 }

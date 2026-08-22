@@ -2,9 +2,9 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  * 
- * Stock Tracker View with Barcode Scanner & Auto-Restock
- * Supports camera barcode scanning, automatic stock matching,
- * live quantity calculations, and fast restock updates.
+ * Stock Tracker View with Barcode Scanner, Custom Low-Stock Thresholds & Auto-Restock
+ * Supports camera barcode scanning, customized low-stock alert thresholds per product,
+ * vibrant red restock highlighting, live quantity calculations, and fast restock updates.
  */
 
 import React, { useState } from 'react';
@@ -26,6 +26,12 @@ import {
   DollarSign,
   Layers,
   ArrowRight,
+  AlertTriangle,
+  PackageX,
+  ShoppingCart,
+  BellRing,
+  Filter,
+  Check,
 } from 'lucide-react';
 import { StockItem } from '../types';
 import {
@@ -64,11 +70,19 @@ const COMMON_PRODUCT_SUGGESTIONS = [
 
 const COMMON_UNITS = ['units', 'bottles', 'packets', 'crates', 'kg', 'boxes', 'cards', 'cans', 'bundles'];
 
+const THRESHOLD_PRESETS = [
+  { label: '2 (Perishable/Fresh)', value: 2 },
+  { label: '5 (Standard Good)', value: 5 },
+  { label: '10 (High Demand)', value: 10 },
+  { label: '20 (Fast Airtime/Snacks)', value: 20 },
+];
+
 export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) => {
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<StockItem | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [filterMode, setFilterMode] = useState<'all' | 'low_stock'>('all');
 
   // Auto-Restock Modal state
   const [restockTargetItem, setRestockTargetItem] = useState<StockItem | null>(null);
@@ -84,12 +98,38 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
   const [itemCostPrice, setItemCostPrice] = useState('');
   const [itemSellingPrice, setItemSellingPrice] = useState('');
   const [itemCategory, setItemCategory] = useState('Stock/Restock');
+  const [itemLowStockThreshold, setItemLowStockThreshold] = useState('5');
   const [isScannedBadge, setIsScannedBadge] = useState(false);
 
   const stockItems = getAllStockItems();
 
-  // Filter items by search query (name or barcode)
+  // Helper to get threshold for an item (defaults to 5 if not specified)
+  const getItemThreshold = (item: StockItem): number => {
+    if (item.lowStockThreshold !== undefined && item.lowStockThreshold !== null) {
+      return item.lowStockThreshold;
+    }
+    return 5;
+  };
+
+  // Identify low stock and out of stock items
+  const lowStockItems = stockItems.filter((item) => {
+    const qty = item.quantityOnHand || 0;
+    const threshold = getItemThreshold(item);
+    return qty <= threshold;
+  });
+
+  const outOfStockCount = stockItems.filter((item) => (item.quantityOnHand || 0) <= 0).length;
+
+  // Filter items by search query and low stock filter tab
   const filteredItems = stockItems.filter((item) => {
+    const threshold = getItemThreshold(item);
+    const qty = item.quantityOnHand || 0;
+    const isLow = qty <= threshold;
+
+    if (filterMode === 'low_stock' && !isLow) {
+      return false;
+    }
+
     const q = searchQuery.toLowerCase().trim();
     if (!q) return true;
     return (
@@ -119,6 +159,7 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
       setItemCostPrice('');
       setItemSellingPrice('');
       setItemCategory('Stock/Restock');
+      setItemLowStockThreshold('5');
       setIsScannedBadge(true);
       setIsAddModalOpen(true);
     }
@@ -151,12 +192,16 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
     e.preventDefault();
     if (!itemName.trim()) return;
 
+    const parsedThreshold = parseInt(itemLowStockThreshold, 10);
+    const validThreshold = Number.isNaN(parsedThreshold) ? 5 : Math.max(0, parsedThreshold);
+
     saveStockItem({
       id: editingItem ? editingItem.id : undefined,
       name: itemName.trim(),
       barcode: itemBarcode.trim() || null,
       unit: itemUnit.trim() || 'units',
       quantityOnHand: parseInt(itemQty, 10) || 0,
+      lowStockThreshold: validThreshold,
       costPriceUsd: itemCostPrice ? parseToCents(itemCostPrice) : null,
       sellingPriceUsd: itemSellingPrice ? parseToCents(itemSellingPrice) : null,
       category: itemCategory || 'Stock/Restock',
@@ -172,6 +217,7 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
     setItemQty('10');
     setItemCostPrice('');
     setItemSellingPrice('');
+    setItemLowStockThreshold('5');
     setIsScannedBadge(false);
   };
 
@@ -184,6 +230,11 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
     setItemCostPrice(item.costPriceUsd ? (item.costPriceUsd / 100).toFixed(2) : '');
     setItemSellingPrice(item.sellingPriceUsd ? (item.sellingPriceUsd / 100).toFixed(2) : '');
     setItemCategory(item.category || 'Stock/Restock');
+    setItemLowStockThreshold(
+      item.lowStockThreshold !== undefined && item.lowStockThreshold !== null
+        ? item.lowStockThreshold.toString()
+        : '5'
+    );
     setIsScannedBadge(false);
     setIsAddModalOpen(true);
   };
@@ -194,7 +245,7 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
     }
   };
 
-  // Calculate stock summary
+  // Calculate stock summary totals
   const totalStockUnits = stockItems.reduce((acc, i) => acc + (i.quantityOnHand || 0), 0);
   const totalEstimatedValueCents = stockItems.reduce(
     (acc, i) => acc + (i.quantityOnHand || 0) * (i.sellingPriceUsd || 0),
@@ -208,7 +259,7 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
         <div>
           <h2 className="text-base font-bold text-slate-900">{t.stockTracker}</h2>
           <p className="text-xs text-slate-500 font-medium">
-            Scan barcodes or manage stall inventory counts offline
+            Scan barcodes, track custom low-stock thresholds, and restock goods offline
           </p>
         </div>
 
@@ -236,6 +287,7 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
               setItemQty('10');
               setItemCostPrice('');
               setItemSellingPrice('');
+              setItemLowStockThreshold('5');
               setIsScannedBadge(false);
               setIsAddModalOpen(true);
             }}
@@ -248,14 +300,14 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
       </div>
 
       {/* Stock Value & Quick Summary Cards */}
-      <div className="grid grid-cols-2 gap-2.5">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
         <div className="p-3 bg-white border border-slate-200 rounded-2xl shadow-2xs">
           <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
             Total Inventory
           </span>
           <div className="flex items-baseline gap-1.5 mt-0.5">
             <span className="text-lg font-black text-slate-900">{totalStockUnits}</span>
-            <span className="text-xs text-slate-500 font-medium">units across {stockItems.length} products</span>
+            <span className="text-xs text-slate-500 font-medium">units ({stockItems.length} products)</span>
           </div>
         </div>
 
@@ -269,94 +321,219 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
             </span>
           </div>
         </div>
+
+        {/* Low Stock Attention Card */}
+        <div
+          onClick={() => setFilterMode((prev) => (prev === 'low_stock' ? 'all' : 'low_stock'))}
+          className={`col-span-2 sm:col-span-1 p-3 rounded-2xl border transition-all cursor-pointer shadow-2xs ${
+            lowStockItems.length > 0
+              ? 'bg-rose-50/80 border-rose-300 hover:border-rose-400 text-rose-950'
+              : 'bg-emerald-50/80 border-emerald-200 text-emerald-950'
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold uppercase tracking-wider block">
+              {lowStockItems.length > 0 ? '⚠️ Needs Restocking' : '✅ Stock Status'}
+            </span>
+            {lowStockItems.length > 0 && (
+              <span className="text-[10px] font-bold bg-rose-200 text-rose-800 px-1.5 py-0.2 rounded-full">
+                {filterMode === 'low_stock' ? 'Showing' : 'Tap to filter'}
+              </span>
+            )}
+          </div>
+          <div className="flex items-baseline gap-1.5 mt-0.5">
+            <span
+              className={`text-lg font-black ${
+                lowStockItems.length > 0 ? 'text-rose-700' : 'text-emerald-700'
+              }`}
+            >
+              {lowStockItems.length} {lowStockItems.length === 1 ? 'Product' : 'Products'}
+            </span>
+            <span className="text-xs font-medium opacity-80">
+              {lowStockItems.length > 0
+                ? `below alert level${outOfStockCount > 0 ? ` (${outOfStockCount} out of stock)` : ''}`
+                : 'all products healthy'}
+            </span>
+          </div>
+        </div>
       </div>
 
-      {/* Search Filter Bar */}
-      {stockItems.length > 0 && (
-        <div className="relative">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            id="stock-search-input"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search stock by product name or barcode..."
-            className="w-full pl-9 pr-4 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900 shadow-2xs"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 hover:text-slate-700"
-            >
-              Clear
-            </button>
-          )}
+      {/* FILTER TABS & SEARCH BAR */}
+      <div className="space-y-2">
+        {/* Filter Pills */}
+        <div className="flex items-center gap-1.5 p-1 bg-slate-100/90 rounded-2xl border border-slate-200">
+          <button
+            type="button"
+            id="filter-all-stock-btn"
+            onClick={() => setFilterMode('all')}
+            className={`flex-1 py-1.5 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+              filterMode === 'all'
+                ? 'bg-white text-slate-900 shadow-2xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Package className="w-3.5 h-3.5" />
+            <span>All Products ({stockItems.length})</span>
+          </button>
+
+          <button
+            type="button"
+            id="filter-low-stock-btn"
+            onClick={() => setFilterMode('low_stock')}
+            className={`flex-1 py-1.5 px-3 rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-1.5 ${
+              filterMode === 'low_stock'
+                ? 'bg-rose-600 text-white shadow-xs'
+                : lowStockItems.length > 0
+                ? 'bg-rose-100 text-rose-800 hover:bg-rose-200'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <AlertTriangle className="w-3.5 h-3.5" />
+            <span>Needs Restock ({lowStockItems.length})</span>
+          </button>
         </div>
-      )}
+
+        {/* Search Filter Bar */}
+        {stockItems.length > 0 && (
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              id="stock-search-input"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search stock by product name, unit, or barcode..."
+              className="w-full pl-9 pr-4 py-2.5 bg-white border border-slate-200 rounded-xl text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900 shadow-2xs"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-slate-400 hover:text-slate-700"
+              >
+                Clear
+              </button>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* Stock Items List */}
       <div className="space-y-2.5" id="stock-items-list">
         {filteredItems.length === 0 ? (
           <div className="p-8 text-center bg-white rounded-3xl border border-dashed border-slate-300 space-y-3">
             <div className="w-12 h-12 mx-auto rounded-full bg-slate-100 text-slate-400 flex items-center justify-center">
-              <Package className="w-6 h-6" />
+              {filterMode === 'low_stock' ? (
+                <CheckCircle2 className="w-6 h-6 text-emerald-500" />
+              ) : (
+                <Package className="w-6 h-6" />
+              )}
             </div>
             <div>
               <p className="text-sm font-bold text-slate-700">
-                {searchQuery ? 'No stock items match your search' : 'No stock items added yet'}
+                {filterMode === 'low_stock'
+                  ? 'Great news! No products are currently below their low stock threshold.'
+                  : searchQuery
+                  ? 'No stock items match your search'
+                  : 'No stock items added yet'}
               </p>
               <p className="text-xs text-slate-500 mt-1 max-w-xs mx-auto">
-                Tap <strong>"Scan Barcode"</strong> with your camera or <strong>"+ Add Stock Item"</strong> to track your stall goods.
+                {filterMode === 'low_stock'
+                  ? 'All items in your stall inventory have sufficient quantities on hand.'
+                  : 'Tap "Scan Barcode" with your camera or "+ Add Stock Item" to track your stall goods.'}
               </p>
             </div>
             <div className="flex justify-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setIsScannerOpen(true)}
-                className="py-2 px-3.5 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 rounded-xl text-xs font-bold flex items-center gap-1.5"
-              >
-                <Camera className="w-3.5 h-3.5" /> Scan Barcode
-              </button>
+              {filterMode === 'low_stock' ? (
+                <button
+                  type="button"
+                  onClick={() => setFilterMode('all')}
+                  className="py-2 px-3.5 bg-slate-900 text-white hover:bg-slate-800 rounded-xl text-xs font-bold flex items-center gap-1.5"
+                >
+                  View All Products
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setIsScannerOpen(true)}
+                  className="py-2 px-3.5 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 rounded-xl text-xs font-bold flex items-center gap-1.5"
+                >
+                  <Camera className="w-3.5 h-3.5" /> Scan Barcode
+                </button>
+              )}
             </div>
           </div>
         ) : (
           filteredItems.map((item) => {
-            const isLow = (item.quantityOnHand || 0) <= 3;
+            const threshold = getItemThreshold(item);
             const currentQty = item.quantityOnHand || 0;
+            const isOutOfStock = currentQty <= 0;
+            const isLow = currentQty <= threshold;
 
             return (
               <div
                 key={item.id}
                 id={`stock-item-${item.id}`}
-                className="p-3.5 bg-white border border-slate-200 rounded-2xl shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:border-slate-300 transition-colors"
+                className={`p-3.5 rounded-2xl shadow-2xs flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-all ${
+                  isOutOfStock
+                    ? 'bg-rose-50/90 border-2 border-rose-500 ring-2 ring-rose-200'
+                    : isLow
+                    ? 'bg-rose-50/50 border-2 border-rose-400 hover:border-rose-500'
+                    : 'bg-white border border-slate-200 hover:border-slate-300'
+                }`}
               >
                 <div className="flex items-start gap-3 min-w-0 flex-1">
+                  {/* Icon Indicator with Red Accent when Low Stock */}
                   <div
-                    className={`w-11 h-11 rounded-xl flex items-center justify-center font-bold border shrink-0 mt-0.5 ${
-                      isLow
-                        ? 'bg-rose-50 text-rose-700 border-rose-200'
+                    className={`w-11 h-11 rounded-xl flex items-center justify-center font-bold border shrink-0 mt-0.5 transition-colors ${
+                      isOutOfStock
+                        ? 'bg-rose-600 text-white border-rose-700 animate-pulse'
+                        : isLow
+                        ? 'bg-rose-500 text-white border-rose-600'
                         : 'bg-emerald-50 text-emerald-700 border-emerald-200'
                     }`}
                   >
-                    <Package className="w-5 h-5" />
+                    {isOutOfStock ? (
+                      <PackageX className="w-5 h-5" />
+                    ) : isLow ? (
+                      <AlertTriangle className="w-5 h-5 stroke-[2.5]" />
+                    ) : (
+                      <Package className="w-5 h-5" />
+                    )}
                   </div>
 
-                  <div className="min-w-0 flex-1 space-y-1">
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    {/* Title & Low Stock Alert Badges */}
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-bold text-slate-900 text-sm truncate">
+                      <span
+                        className={`font-bold text-sm truncate ${
+                          isLow ? 'text-rose-950 font-black' : 'text-slate-900'
+                        }`}
+                      >
                         {item.name}
                       </span>
-                      {isLow && (
-                        <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 text-[10px] font-bold">
-                          Low Stock ({currentQty})
+
+                      {isOutOfStock ? (
+                        <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-1 shadow-xs animate-pulse">
+                          <PackageX className="w-3 h-3" />
+                          Out of Stock! (0 {item.unit})
+                        </span>
+                      ) : isLow ? (
+                        <span className="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-black uppercase tracking-wider flex items-center gap-1 shadow-xs">
+                          <AlertTriangle className="w-3 h-3" />
+                          Low Stock: {currentQty} left (Alert at ≤{threshold})
+                        </span>
+                      ) : (
+                        <span className="px-1.5 py-0.2 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold">
+                          In Stock ({currentQty} {item.unit})
                         </span>
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2 flex-wrap text-xs text-slate-500">
+                    {/* Metadata chips */}
+                    <div className="flex items-center gap-2 flex-wrap text-xs">
                       {item.barcode && (
-                        <span className="inline-flex items-center gap-1 font-mono text-[10px] bg-slate-100 px-1.5 py-0.5 rounded text-slate-700 font-semibold">
+                        <span className="inline-flex items-center gap-1 font-mono text-[10px] bg-slate-100 px-1.5 py-0.5 rounded text-slate-700 font-semibold border border-slate-200">
                           <Barcode className="w-3 h-3 text-slate-500" />
                           {item.barcode}
                         </span>
@@ -374,6 +551,19 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
                         </span>
                       )}
 
+                      {/* Custom Low Stock Threshold Tag */}
+                      <span
+                        className={`text-[11px] font-semibold px-1.5 py-0.5 rounded flex items-center gap-1 ${
+                          isLow
+                            ? 'bg-rose-200/90 text-rose-900 border border-rose-300 font-bold'
+                            : 'bg-slate-100 text-slate-600'
+                        }`}
+                        title="Custom Low-Stock Alert Threshold for this product"
+                      >
+                        <BellRing className="w-3 h-3 text-slate-500" />
+                        Min Alert: ≤{threshold} {item.unit}
+                      </span>
+
                       {item.lastRestockedAt && (
                         <span className="text-[11px] text-slate-400">
                           • Restocked {formatDate(item.lastRestockedAt)}
@@ -383,9 +573,22 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
                   </div>
                 </div>
 
-                {/* Right Controls: Stepper, Quick Restock, Edit, Delete */}
+                {/* Right Controls: Stepper, Quick Restock, Direct Sell, Edit, Delete */}
                 <div className="flex items-center justify-between sm:justify-end gap-2 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
-                  {/* Quick Restock Dialog trigger */}
+                  {/* Quick Sell direct button if available */}
+                  {onOpenSaleWithItem && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenSaleWithItem(item)}
+                      className="py-1.5 px-2.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold rounded-xl flex items-center gap-1 transition-colors border border-emerald-200"
+                      title="Sell this stock product"
+                    >
+                      <ShoppingCart className="w-3.5 h-3.5" />
+                      <span>Sell</span>
+                    </button>
+                  )}
+
+                  {/* Restock Dialog trigger (Highlighted in Rose/Indigo when low stock) */}
                   <button
                     type="button"
                     onClick={() => {
@@ -394,25 +597,39 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
                       setRestockCostPrice(item.costPriceUsd ? (item.costPriceUsd / 100).toFixed(2) : '');
                       setRestockSellingPrice(item.sellingPriceUsd ? (item.sellingPriceUsd / 100).toFixed(2) : '');
                     }}
-                    className="py-1.5 px-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-xl flex items-center gap-1 transition-colors"
-                    title="Auto Restock"
+                    className={`py-1.5 px-2.5 text-xs font-bold rounded-xl flex items-center gap-1 transition-colors shadow-xs ${
+                      isLow
+                        ? 'bg-rose-600 hover:bg-rose-700 text-white font-black'
+                        : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700'
+                    }`}
+                    title="Auto Restock this item"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     <span>+ Restock</span>
                   </button>
 
-                  {/* Stepper Count */}
-                  <div className="flex items-center bg-slate-100 border border-slate-200 rounded-xl p-1 gap-1">
+                  {/* Stepper Count (Red background when Low) */}
+                  <div
+                    className={`flex items-center border rounded-xl p-1 gap-1 ${
+                      isLow
+                        ? 'bg-rose-100/80 border-rose-300'
+                        : 'bg-slate-100 border-slate-200'
+                    }`}
+                  >
                     <button
                       type="button"
                       onClick={() => handleAdjustQty(item, -1)}
                       className="w-7 h-7 rounded-lg bg-white active:bg-slate-200 text-slate-700 font-bold flex items-center justify-center shadow-xs text-sm"
-                      title="Decrease"
+                      title="Decrease Quantity"
                     >
                       <Minus className="w-3.5 h-3.5" />
                     </button>
 
-                    <span className="w-10 text-center font-mono font-black text-xs sm:text-sm text-slate-900">
+                    <span
+                      className={`w-10 text-center font-mono text-xs sm:text-sm ${
+                        isLow ? 'font-black text-rose-800' : 'font-black text-slate-900'
+                      }`}
+                    >
                       {currentQty}
                     </span>
 
@@ -420,7 +637,7 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
                       type="button"
                       onClick={() => handleAdjustQty(item, 1)}
                       className="w-7 h-7 rounded-lg bg-white active:bg-slate-200 text-slate-700 font-bold flex items-center justify-center shadow-xs text-sm"
-                      title="Increase"
+                      title="Increase Quantity"
                     >
                       <Plus className="w-3.5 h-3.5" />
                     </button>
@@ -430,7 +647,7 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
                     type="button"
                     onClick={() => handleStartEdit(item)}
                     className="p-2 text-slate-400 hover:text-slate-700 rounded-lg"
-                    title="Edit item"
+                    title="Edit item & alert threshold"
                   >
                     <Edit2 className="w-3.5 h-3.5" />
                   </button>
@@ -469,7 +686,7 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
                     {t.autoRestock}
                   </h3>
                   <span className="text-[11px] text-slate-500">
-                    Auto-matched via barcode
+                    Auto-matched & quantity recalculation
                   </span>
                 </div>
               </div>
@@ -485,12 +702,17 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
                   {restockTargetItem.unit}
                 </span>
               </div>
-              {restockTargetItem.barcode && (
-                <div className="font-mono text-[10px] text-indigo-700 flex items-center gap-1">
-                  <Barcode className="w-3 h-3" />
-                  Code: {restockTargetItem.barcode}
+              <div className="flex items-center justify-between text-[10px] text-indigo-700">
+                {restockTargetItem.barcode && (
+                  <div className="font-mono flex items-center gap-1">
+                    <Barcode className="w-3 h-3" />
+                    Code: {restockTargetItem.barcode}
+                  </div>
+                )}
+                <div className="font-semibold">
+                  Low-stock threshold: ≤{getItemThreshold(restockTargetItem)} {restockTargetItem.unit}
                 </div>
-              )}
+              </div>
             </div>
 
             <form onSubmit={handleConfirmRestock} className="space-y-3.5">
@@ -512,7 +734,8 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
 
                 <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-xs font-bold text-slate-900">
                   <span>{t.newStockTotal}:</span>
-                  <span className="font-mono text-sm text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-lg border border-emerald-200">
+                  <span className="font-mono text-sm text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-lg border border-emerald-200 flex items-center gap-1">
+                    <Check className="w-3.5 h-3.5 text-emerald-600" />
                     {(restockTargetItem.quantityOnHand || 0) + (parseInt(restockQtyToAdd, 10) || 0)}{' '}
                     {restockTargetItem.unit}
                   </span>
@@ -628,7 +851,7 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
       )}
 
       {/* ------------------------------------------------------------- */}
-      {/* 2. ADD / EDIT STOCK ITEM MODAL */}
+      {/* 2. ADD / EDIT STOCK ITEM MODAL WITH CUSTOM LOW-STOCK THRESHOLD */}
       {/* ------------------------------------------------------------- */}
       {isAddModalOpen && (
         <div
@@ -639,7 +862,7 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-slate-900 text-base flex items-center gap-2">
                 <Package className="w-5 h-5 text-slate-700" />
-                {editingItem ? 'Edit Stock Item' : t.addItem}
+                {editingItem ? 'Edit Stock Product' : t.addItem}
               </h3>
 
               {/* Scanner Trigger inside Add Modal */}
@@ -766,6 +989,58 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
                 </div>
               </div>
 
+              {/* CUSTOM LOW-STOCK ALERT THRESHOLD FIELD */}
+              <div className="p-3 bg-rose-50/70 border border-rose-200 rounded-2xl space-y-2" id="custom-threshold-input-section">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-black text-rose-950 flex items-center gap-1.5">
+                    <BellRing className="w-3.5 h-3.5 text-rose-600" />
+                    <span>Low Stock Alert Level (Threshold) *</span>
+                  </label>
+                </div>
+                
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    id="stock-threshold-input"
+                    value={itemLowStockThreshold}
+                    onChange={(e) => setItemLowStockThreshold(e.target.value)}
+                    placeholder="5"
+                    min="0"
+                    className="w-20 px-3 py-1.5 bg-white border border-rose-300 rounded-xl text-slate-900 font-mono font-black text-sm text-center focus:outline-none focus:ring-2 focus:ring-rose-500"
+                  />
+                  <span className="text-xs text-rose-900 font-medium">
+                    Warn in red when stock is ≤ {itemLowStockThreshold || '0'} {itemUnit}
+                  </span>
+                </div>
+
+                {/* Quick Priority Preset Chips */}
+                <div className="space-y-1 pt-1">
+                  <span className="text-[10px] font-bold text-rose-800 uppercase tracking-wider block">
+                    Product Priority Presets:
+                  </span>
+                  <div className="grid grid-cols-2 gap-1">
+                    {THRESHOLD_PRESETS.map((preset) => (
+                      <button
+                        key={preset.value}
+                        type="button"
+                        onClick={() => setItemLowStockThreshold(preset.value.toString())}
+                        className={`text-[10px] font-bold py-1 px-1.5 rounded-lg border text-left truncate transition-colors ${
+                          itemLowStockThreshold === preset.value.toString()
+                            ? 'bg-rose-600 text-white border-rose-700'
+                            : 'bg-white text-rose-900 border-rose-200 hover:bg-rose-100'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <p className="text-[10px] text-rose-700 leading-tight">
+                  Set how low this specific item can get before highlighting in red for re-ordering.
+                </p>
+              </div>
+
               {/* Cost Price & Selling Price */}
               <div className="grid grid-cols-2 gap-2">
                 <div>
@@ -816,7 +1091,7 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
                   id="save-stock-item-btn"
                   className="flex-1 py-2.5 bg-slate-900 text-white font-bold text-xs rounded-xl hover:bg-slate-800 transition-colors"
                 >
-                  {editingItem ? 'Update Item' : 'Save Item'}
+                  {editingItem ? 'Update Product' : 'Save Product'}
                 </button>
               </div>
             </form>

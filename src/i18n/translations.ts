@@ -103,6 +103,11 @@ export interface Translations {
   sellingPrice: string;
   currentStock: string;
   newStockTotal: string;
+  lowStockThreshold: string;
+  lowStock: string;
+  outOfStock: string;
+  needsRestock: string;
+  healthyStock: string;
 }
 
 export const translations: Record<SupportedLanguage, Translations> = {
@@ -201,6 +206,11 @@ export const translations: Record<SupportedLanguage, Translations> = {
     sellingPrice: "Selling Price",
     currentStock: "Current Stock",
     newStockTotal: "Calculated New Total",
+    lowStockThreshold: "Low Stock Alert Level",
+    lowStock: "Low Stock",
+    outOfStock: "Out of Stock",
+    needsRestock: "Needs Restocking",
+    healthyStock: "Healthy Stock",
   },
   sn: {
     appName: "Bhuku Rangu reMari",
@@ -297,6 +307,11 @@ export const translations: Record<SupportedLanguage, Translations> = {
     sellingPrice: "Mutengo Wekutengesa",
     currentStock: "Zviripo Parizvino",
     newStockTotal: "Huwandu Hwazova Zvese",
+    lowStockThreshold: "Chiyero Chekuyambira Stock Ishoma",
+    lowStock: "Stock Ishoma",
+    outOfStock: "Stock Yapera",
+    needsRestock: "Inoda Kuwedzerwa",
+    healthyStock: "Stock Yakanaka",
   },
   nd: {
     appName: "Ibhuku Lemali Esikhwameni",
@@ -393,5 +408,10 @@ export const translations: Record<SupportedLanguage, Translations> = {
     sellingPrice: "Intengo Yokuthengisa",
     currentStock: "Impahla Ekhona",
     newStockTotal: "Inani Elitsha Elipheleleyo",
+    lowStockThreshold: "Isilinganiso Sokuxwayisa Impahla Ephansi",
+    lowStock: "Impahla Iphansi",
+    outOfStock: "Impahla Ipelile",
+    needsRestock: "Idinga Ukwengezwa",
+    healthyStock: "Impahla Eqondileyo",
   }
 };
