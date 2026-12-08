@@ -12,7 +12,7 @@
  *    - CLOUDFLARE_D1_DATABASE_ID (or D1_DATABASE_ID)
  *    - CLOUDFLARE_API_TOKEN
  *    - SESSION_SECRET (or AUTH_TOKEN_SECRET)
- * 2. Optional Native Cloudflare D1 Binding (`env.DB`)
+ * 2. Optional Native Cloudflare D1 Binding (`env.MY_DATABASE_BINDING` or `env.DB`)
  */
 
 type SqlParam = string | number | null;
@@ -30,6 +30,7 @@ interface D1DatabaseLike {
 }
 
 export interface CloudflareEnv {
+  MY_DATABASE_BINDING?: D1DatabaseLike;
   DB?: D1DatabaseLike;
   CLOUDFLARE_ACCOUNT_ID?: string;
   CLOUDFLARE_D1_DATABASE_ID?: string;
@@ -289,8 +290,12 @@ async function resolveDatabaseIdFromEnv(env: CloudflareEnv): Promise<{
   );
 }
 
+function getD1Binding(env: CloudflareEnv): D1DatabaseLike | undefined {
+  return env.MY_DATABASE_BINDING || env.DB;
+}
+
 function createDbClient(env: CloudflareEnv) {
-  const d1 = env.DB;
+  const d1 = getD1Binding(env);
 
   async function query<T = Record<string, unknown>>(
     sql: string,
@@ -459,7 +464,9 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   try {
     // 1. Health Check
     if (method === 'GET' && path === '/api/health') {
-      const hasBinding = Boolean(env.DB);
+      const boundDb = getD1Binding(env);
+      const hasBinding = Boolean(boundDb);
+      const bindingName = env.MY_DATABASE_BINDING ? 'MY_DATABASE_BINDING' : env.DB ? 'DB' : null;
       const hasSecretCfg = Boolean(
         env.CLOUDFLARE_ACCOUNT_ID &&
           env.CLOUDFLARE_API_TOKEN &&
@@ -470,9 +477,9 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       );
       return json({
         ok: true,
-        runtime: 'cloudflare_pages_function',
+        runtime: 'cloudflare_worker',
         databaseEngine: hasBinding ? 'cloudflare_d1_binding' : hasSecretCfg ? 'cloudflare_d1_rest' : 'unconfigured',
-        databaseName: env.CLOUDFLARE_D1_DATABASE_NAME || env.D1_DATABASE_NAME || (hasBinding ? 'DB' : null),
+        databaseName: env.CLOUDFLARE_D1_DATABASE_NAME || env.D1_DATABASE_NAME || bindingName,
         timestamp: Date.now(),
       });
     }
