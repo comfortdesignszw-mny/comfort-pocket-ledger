@@ -1,20 +1,51 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * 
- * Domain models for Comfort Pocket Ledger (Zimbabwe Informal Sector Bookkeeping)
- * Note on schema decisions:
- * 1. All monetary amounts are stored as INTEGER CENTS (e.g., $1.50 = 150 cents)
- *    to prevent IEEE 754 floating-point rounding errors in financial ledger calculations.
- * 2. Debtor balances are strictly COMPUTED from (sum of credit sales - sum of repayments),
- *    never stored as a static balance field, eliminating drift bugs.
+ *
+ * Domain models for Comfort Pocket Ledger
+ * Multi-tenant, RBAC, Offline-First Bookkeeping with Cloudflare D1 Sync
  */
+
+export type UserRole = 'admin' | 'supervisor' | 'sales_rep';
+
+export interface Tenant {
+  id: string;
+  workspaceCode: string;
+  businessName: string;
+  address: string;
+  phoneWhatsapp: string;
+  city: string;
+  createdAt: number;
+  updatedAt?: number;
+}
+
+export interface StaffUser {
+  id: string;
+  tenantId: string;
+  username: string;
+  displayName: string;
+  role: UserRole;
+  mustChangePin: boolean;
+  isActive: boolean;
+  createdAt: number;
+  updatedAt?: number;
+}
+
+export interface OfflineSessionRecord {
+  tenant: Tenant;
+  user: StaffUser;
+  offlinePinSalt?: string;
+  offlinePinHash?: string;
+  lastSyncedAt?: number;
+}
 
 export type TransactionType = 'sale' | 'expense';
 
 export type PaymentMethod = 'cash' | 'ecocash' | 'credit';
 
-export type ExpenseCategory = 
+export type SyncStatus = 'pending' | 'synced';
+
+export type ExpenseCategory =
   | 'Stock/Restock'
   | 'Transport'
   | 'Rent/Stall fee'
@@ -48,12 +79,15 @@ export interface TransactionLineItem {
   quantity: number;
   unitPriceUsd: number; // in integer USD cents
   totalUsd: number; // in integer USD cents (quantity * unitPriceUsd)
-  unit?: string; // e.g. "kg", "crate", "item", "bottle", "packet"
+  unit?: string;
   barcode?: string | null;
 }
 
 export interface Transaction {
   id: string;
+  tenantId?: string;
+  createdByUserId?: string;
+  createdByName?: string;
   type: TransactionType;
   /** Amount in integer USD cents (e.g. $4.50 is 450) */
   amountUsd: number;
@@ -68,44 +102,122 @@ export interface Transaction {
   /** Itemized list of products in this sale / receipt */
   items?: TransactionLineItem[];
   createdAt: number; // Unix timestamp ms
+  updatedAt?: number;
   notes?: string | null;
+  isReversed?: boolean;
+  reversedByUserId?: string | null;
+  reversedByName?: string | null;
+  reversedReason?: string | null;
+  reversedAt?: number | null;
+  syncStatus?: SyncStatus;
+}
+
+export interface TransactionEditRequest {
+  id: string;
+  tenantId: string;
+  transactionId: string;
+  requestedByUserId: string;
+  requestedByName: string;
+  reason: string;
+  proposedAmountUsd: number;
+  proposedDescription?: string | null;
+  proposedPaymentMethod: PaymentMethod;
+  proposedNotes?: string | null;
+  proposedItems?: TransactionLineItem[];
+  status: 'pending' | 'approved' | 'rejected';
+  reviewedByUserId?: string | null;
+  reviewedByName?: string | null;
+  reviewNotes?: string | null;
+  createdAt: number;
+  reviewedAt?: number | null;
 }
 
 export interface Debtor {
   id: string;
+  tenantId?: string;
+  createdByUserId?: string;
   name: string;
   phoneNumber?: string | null;
-  createdAt: number; // Unix timestamp ms
+  createdAt: number;
+  updatedAt?: number;
+  syncStatus?: SyncStatus;
 }
 
 export interface DebtorPayment {
   id: string;
+  tenantId?: string;
   debtorId: string;
+  createdByUserId?: string;
+  createdByName?: string;
   /** Amount in integer USD cents */
   amountUsd: number;
-  createdAt: number; // Unix timestamp ms
+  createdAt: number;
+  updatedAt?: number;
   notes?: string | null;
+  syncStatus?: SyncStatus;
 }
 
 export interface StockItem {
   id: string;
+  tenantId?: string;
   name: string;
   barcode?: string | null;
-  unit: string; // e.g., "kg", "crate", "item", "litre", "packet", "bundle", "bottle"
-  costPriceUsd?: number | null; // Cost price in integer cents
-  sellingPriceUsd?: number | null; // Default selling price in integer cents
+  unit: string;
+  costPriceUsd?: number | null;
+  sellingPriceUsd?: number | null;
   quantityOnHand?: number | null;
-  lowStockThreshold?: number | null; // Custom threshold when quantityOnHand triggers low-stock alert
+  lowStockThreshold?: number | null;
   lastRestockedAt?: number | null;
   category?: string | null;
+  updatedAt?: number;
+  syncStatus?: SyncStatus;
 }
 
 export interface DebtorWithBalance extends Debtor {
-  /** Computed as: sum(credit sales) - sum(payments) in cents */
+  /** Computed as: sum(active credit sales) - sum(payments) in cents */
   balanceCents: number;
   totalCreditCents: number;
   totalPaidCents: number;
   lastActivityAt: number;
+}
+
+export type InvoiceDocType = 'invoice' | 'quotation';
+export type InvoiceDocStatus = 'draft' | 'sent' | 'accepted' | 'paid' | 'overdue' | 'converted';
+
+export interface InvoiceQuote {
+  id: string;
+  tenantId?: string;
+  docType: InvoiceDocType;
+  docNumber: string;
+  createdByUserId?: string;
+  createdByName?: string;
+  customerId?: string | null;
+  customerName: string;
+  customerPhone?: string | null;
+  customerAddress?: string | null;
+  items: TransactionLineItem[];
+  subtotalUsd: number;
+  discountUsd: number;
+  totalUsd: number;
+  status: InvoiceDocStatus;
+  dueOrValidUntil?: number | null;
+  notes?: string | null;
+  convertedTxId?: string | null;
+  createdAt: number;
+  updatedAt?: number;
+  syncStatus?: SyncStatus;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  tenant_id: string;
+  actor_user_id: string;
+  actor_name: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  details: string | null;
+  created_at: number;
 }
 
 export type SupportedLanguage = 'en' | 'sn' | 'nd';

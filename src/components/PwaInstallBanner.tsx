@@ -57,20 +57,22 @@ export const PwaInstallBanner: React.FC<PwaInstallBannerProps> = ({ onInstalled 
         id="pwa-install-banner"
       >
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
-          <div className="w-8 h-8 rounded-xl bg-indigo-500/30 border border-indigo-400/40 flex items-center justify-center shrink-0 text-amber-300 shadow-xs">
-            <Smartphone className="w-4 h-4" />
-          </div>
+          <img
+            src="/icon-192.png"
+            alt="PocketLedger 3D Icon"
+            className="w-9 h-9 rounded-xl border border-indigo-400/40 shrink-0 shadow-xs object-cover bg-white"
+          />
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <span className="text-xs font-black tracking-tight text-white truncate">
-                Install Comfort Ledger
+                Install PocketLedger
               </span>
               <span className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[9px] px-1.5 py-0.2 rounded-full font-bold">
                 Offline Native
               </span>
             </div>
             <p className="text-[10px] text-indigo-200 truncate">
-              Instant 1-tap launch & zero data usage
+              Instant 1-tap launch & automatic cloud sync
             </p>
           </div>
         </div>
@@ -107,9 +109,11 @@ export const PwaInstallBanner: React.FC<PwaInstallBannerProps> = ({ onInstalled 
           <div className="bg-white w-full max-w-sm rounded-3xl p-5 border border-slate-200 shadow-2xl space-y-4 animate-in fade-in slide-in-from-bottom duration-200">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <div className="w-9 h-9 rounded-2xl bg-indigo-100 text-indigo-700 flex items-center justify-center font-bold">
-                  <Smartphone className="w-5 h-5" />
-                </div>
+                <img
+                  src="/icon-192.png"
+                  alt="PocketLedger"
+                  className="w-9 h-9 rounded-2xl border border-indigo-200 object-cover"
+                />
                 <div>
                   <h3 className="font-black text-slate-900 text-sm">Install on iPhone / iPad</h3>
                   <p className="text-[11px] text-slate-500">2 easy steps to add to home screen</p>

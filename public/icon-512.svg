@@ -1,39 +1,41 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
   <defs>
-    <linearGradient id="bgGrad512" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#4338ca"/>
-      <stop offset="50%" stop-color="#4f46e5"/>
-      <stop offset="100%" stop-color="#3730a3"/>
+      <stop offset="55%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#1e1b4b"/>
     </linearGradient>
-    <linearGradient id="goldGrad512" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#fef08a"/>
-      <stop offset="50%" stop-color="#fbbf24"/>
-      <stop offset="100%" stop-color="#f59e0b"/>
+    <linearGradient id="coverGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3730a3"/>
+      <stop offset="100%" stop-color="#1e1b4b"/>
     </linearGradient>
-    <linearGradient id="emeraldGrad512" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#34d399"/>
+    <linearGradient id="cashGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6ee7b7"/>
       <stop offset="100%" stop-color="#059669"/>
     </linearGradient>
+    <linearGradient id="goldGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#fde047"/>
+      <stop offset="100%" stop-color="#d97706"/>
+    </linearGradient>
+    <linearGradient id="barGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#047857"/>
+    </linearGradient>
   </defs>
-
-  <!-- Full bleed for maskable icon compliance (safe zone is center 80%) -->
-  <rect width="512" height="512" fill="url(#bgGrad512)"/>
-  <circle cx="256" cy="256" r="210" fill="none" stroke="#818cf8" stroke-width="6" stroke-opacity="0.3"/>
-
-  <!-- Back Shadow/Base -->
-  <rect x="118" y="106" width="276" height="300" rx="32" fill="#1e1b4b" />
-  <!-- Ledger Front Body -->
-  <rect x="130" y="106" width="264" height="300" rx="28" fill="#ffffff" />
-  <!-- Left Spine -->
-  <path d="M 130 106 H 180 V 406 H 130 C 112 406 98 392 98 374 V 138 C 98 120 112 106 130 106 Z" fill="#312e81"/>
-  <!-- Gold Stitches -->
-  <line x1="180" y1="120" x2="180" y2="392" stroke="url(#goldGrad512)" stroke-width="6" stroke-dasharray="14 10" stroke-linecap="round"/>
-
-  <!-- Bookmark Ribbon -->
-  <path d="M 230 106 V 210 L 255 185 L 280 210 V 106 Z" fill="url(#emeraldGrad512)"/>
-
-  <!-- Dollar Emblem -->
-  <circle cx="280" cy="275" r="60" fill="url(#goldGrad512)" />
-  <circle cx="280" cy="275" r="50" fill="none" stroke="#78350f" stroke-width="4" stroke-opacity="0.4" />
-  <text x="280" y="302" font-family="system-ui, -apple-system, sans-serif" font-size="72" font-weight="900" text-anchor="middle" fill="#78350f">$</text>
+  <rect width="512" height="512" rx="116" fill="url(#bgGrad)"/>
+  <g transform="translate(260, 72) rotate(12)">
+    <rect x="0" y="0" width="176" height="92" rx="14" fill="#065f46" stroke="#a7f3d0" stroke-width="4"/>
+    <rect x="-12" y="14" width="176" height="92" rx="14" fill="url(#cashGrad)" stroke="#ecfdf5" stroke-width="4"/>
+    <circle cx="76" cy="60" r="26" fill="#047857" opacity="0.35"/>
+    <text x="76" y="71" font-family="system-ui, sans-serif" font-size="34" font-weight="900" text-anchor="middle" fill="#ecfdf5">$</text>
+  </g>
+  <path d="M98 156 L326 112 C340 109 352 120 352 134 L352 384 C352 396 342 406 330 409 L114 446 C96 449 82 436 82 418 L82 178 C82 167 89 158 98 156 Z" fill="#e2e8f0"/>
+  <path d="M98 136 L326 94 C340 91 352 102 352 116 L352 364 C352 376 342 386 330 389 L114 426 C96 429 82 416 82 398 L82 158 C82 147 89 138 98 136 Z" fill="url(#coverGrad)"/>
+  <path d="M82 158 C82 147 89 138 98 136 L136 129 L136 422 L114 426 C96 429 82 416 82 398 Z" fill="#fbbf24"/>
+  <path d="M160 156 L320 128 L320 340 L160 368 Z" fill="#ffffff" opacity="0.96"/>
+  <rect x="242" y="302" width="44" height="114" rx="10" fill="url(#barGrad)" stroke="#ecfdf5" stroke-width="3"/>
+  <rect x="302" y="254" width="44" height="162" rx="10" fill="url(#goldGrad)" stroke="#fef9c3" stroke-width="3"/>
+  <rect x="362" y="198" width="46" height="218" rx="10" fill="url(#barGrad)" stroke="#ecfdf5" stroke-width="3"/>
+  <path d="M248 274 L318 220 L386 164" fill="none" stroke="#fef08a" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+  <polygon points="396,154 368,158 392,184" fill="#fef08a"/>
 </svg>

@@ -1,10 +1,10 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * 
- * Weekly / Monthly Summary Screen
- * "Am I actually making money?"
- * High-clarity view with totals, daily net profit chart, and expense category breakdown.
+ *
+ * Weekly / Monthly Summary Screen (RBAC-Scoped & Reversal-Safe)
+ * - Sales Rep: Sees only their own collected sales & expenses
+ * - Supervisor / Admin: Sees full business summary + per-staff sales breakdown
  */
 
 import React, { useState } from 'react';
@@ -12,21 +12,15 @@ import {
   TrendingUp,
   TrendingDown,
   DollarSign,
-  Users,
-  PieChart,
-  Calendar,
   Layers,
-  ArrowDownLeft,
-  ArrowUpRight,
+  Users,
 } from 'lucide-react';
-import {
-  Transaction,
-  ExpenseCategory,
-  EXPENSE_CATEGORIES,
-} from '../types';
+import { EXPENSE_CATEGORIES } from '../types';
 import {
   getAllTransactions,
   getAllDebtors,
+  getAllDebtorPayments,
+  getActiveUser,
 } from '../db/storage';
 import {
   formatUsd,
@@ -46,14 +40,17 @@ interface SummaryViewProps {
 export const SummaryView: React.FC<SummaryViewProps> = ({ t }) => {
   const [selectedRange, setSelectedRange] = useState<RangeOption>('last_7');
 
+  const activeUser = getActiveUser();
+  const isStaffLeader = activeUser?.role === 'admin' || activeUser?.role === 'supervisor';
+
   const allTransactions = getAllTransactions();
+  const allPayments = getAllDebtorPayments();
   const debtorsList = getAllDebtors();
   const totalOutstandingCreditCents = debtorsList.reduce(
     (acc, d) => acc + Math.max(0, d.balanceCents),
     0
   );
 
-  // Determine timestamp start for selected range
   let startMs = getDaysAgo(7);
   let daysCount = 7;
 
@@ -71,29 +68,10 @@ export const SummaryView: React.FC<SummaryViewProps> = ({ t }) => {
     daysCount = 30;
   }
 
-  const filteredTx = allTransactions.filter((tx) => tx.createdAt >= startMs);
+  // Only active (non-reversed) records count in totals
+  const filteredTx = allTransactions.filter((tx) => !tx.isReversed && tx.createdAt >= startMs);
+  const filteredPayments = allPayments.filter((p) => p.createdAt >= startMs);
 
-  const totalSalesCents = filteredTx
-    .filter((tx) => tx.type === 'sale')
-    .reduce((acc, tx) => acc + tx.amountUsd, 0);
-
-  const totalExpensesCents = filteredTx
-    .filter((tx) => tx.type === 'expense')
-    .reduce((acc, tx) => acc + tx.amountUsd, 0);
-
-  const netProfitCents = totalSalesCents - totalExpensesCents;
-  const isProfitable = netProfitCents >= 0;
-
-  // Breakdown by Expense Category
-  const expenseCategoryBreakdown = EXPENSE_CATEGORIES.map((cat) => {
-    const sumCents = filteredTx
-      .filter((tx) => tx.type === 'expense' && tx.category === cat)
-      .reduce((acc, tx) => acc + tx.amountUsd, 0);
-    const count = filteredTx.filter((tx) => tx.type === 'expense' && tx.category === cat).length;
-    return { category: cat, sumCents, count };
-  }).filter((item) => item.sumCents > 0);
-
-  // Sales Payment Method Breakdown
   const cashSalesCents = filteredTx
     .filter((tx) => tx.type === 'sale' && tx.paymentMethod === 'cash')
     .reduce((acc, tx) => acc + tx.amountUsd, 0);
@@ -102,14 +80,64 @@ export const SummaryView: React.FC<SummaryViewProps> = ({ t }) => {
     .filter((tx) => tx.type === 'sale' && tx.paymentMethod === 'ecocash')
     .reduce((acc, tx) => acc + tx.amountUsd, 0);
 
+  const repaymentsCollectedCents = filteredPayments.reduce((acc, p) => acc + p.amountUsd, 0);
+
   const creditSalesCents = filteredTx
     .filter((tx) => tx.type === 'sale' && tx.paymentMethod === 'credit')
     .reduce((acc, tx) => acc + tx.amountUsd, 0);
 
+  // Collected Sales = Cash + EcoCash + Repayments
+  const totalSalesCents = cashSalesCents + ecocashSalesCents + repaymentsCollectedCents;
+
+  const totalExpensesCents = filteredTx
+    .filter((tx) => tx.type === 'expense')
+    .reduce((acc, tx) => acc + tx.amountUsd, 0);
+
+  const netProfitCents = totalSalesCents - totalExpensesCents;
+  const isProfitable = netProfitCents >= 0;
+
+  const expenseCategoryBreakdown = EXPENSE_CATEGORIES.map((cat) => {
+    const sumCents = filteredTx
+      .filter((tx) => tx.type === 'expense' && tx.category === cat)
+      .reduce((acc, tx) => acc + tx.amountUsd, 0);
+    const count = filteredTx.filter((tx) => tx.type === 'expense' && tx.category === cat).length;
+    return { category: cat, sumCents, count };
+  }).filter((item) => item.sumCents > 0);
+
+  // Per-Staff Performance Breakdown for Admin / Supervisor
+  const staffMap = new Map<
+    string,
+    { name: string; collectedCents: number; creditCents: number; count: number }
+  >();
+  if (isStaffLeader) {
+    filteredTx
+      .filter((tx) => tx.type === 'sale')
+      .forEach((tx) => {
+        const key = tx.createdByUserId || tx.createdByName || 'staff';
+        const name = tx.createdByName || 'Staff';
+        const entry = staffMap.get(key) || {
+          name,
+          collectedCents: 0,
+          creditCents: 0,
+          count: 0,
+        };
+        if (tx.paymentMethod === 'credit') entry.creditCents += tx.amountUsd;
+        else entry.collectedCents += tx.amountUsd;
+        entry.count += 1;
+        staffMap.set(key, entry);
+      });
+  }
+  const staffBreakdown = Array.from(staffMap.values()).sort(
+    (a, b) => b.collectedCents - a.collectedCents
+  );
+
   return (
     <div className="space-y-4 pb-12" id="summary-view-container">
       {/* Date Range Selector Buttons */}
-      <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100 rounded-2xl border border-slate-200" id="range-filter-buttons">
+      <div
+        className="grid grid-cols-4 gap-1 p-1 bg-slate-100 rounded-2xl border border-slate-200"
+        id="range-filter-buttons"
+      >
         <button
           type="button"
           id="filter-last-7-days"
@@ -166,15 +194,13 @@ export const SummaryView: React.FC<SummaryViewProps> = ({ t }) => {
       {/* Main Net Profit Banner */}
       <div
         className={`p-5 rounded-3xl text-white shadow-lg space-y-4 border ${
-          isProfitable
-            ? 'bg-indigo-700 border-indigo-600'
-            : 'bg-slate-900 border-slate-800'
+          isProfitable ? 'bg-indigo-700 border-indigo-600' : 'bg-slate-900 border-slate-800'
         }`}
         id="profitability-banner"
       >
         <div className="flex items-center justify-between">
           <span className="text-xs font-black uppercase tracking-widest text-indigo-100">
-            Net Profit for Selected Period
+            {activeUser?.role === 'sales_rep' ? 'My Net Collected' : 'Net Profit for Period'}
           </span>
           <span
             className={`px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1 ${
@@ -192,11 +218,10 @@ export const SummaryView: React.FC<SummaryViewProps> = ({ t }) => {
           {formatUsd(netProfitCents)}
         </div>
 
-        {/* Breakdown Row */}
         <div className="grid grid-cols-3 gap-2 pt-3 border-t border-white/15 text-center">
           <div className="p-2 rounded-2xl bg-white/10">
             <span className="text-[10px] uppercase font-black text-emerald-300 block">
-              Total Sales
+              Collected Sales
             </span>
             <span className="text-sm sm:text-base font-bold font-mono text-white">
               +{formatUsd(totalSalesCents)}
@@ -204,9 +229,7 @@ export const SummaryView: React.FC<SummaryViewProps> = ({ t }) => {
           </div>
 
           <div className="p-2 rounded-2xl bg-white/10">
-            <span className="text-[10px] uppercase font-black text-rose-300 block">
-              Expenses
-            </span>
+            <span className="text-[10px] uppercase font-black text-rose-300 block">Expenses</span>
             <span className="text-sm sm:text-base font-bold font-mono text-white">
               -{formatUsd(totalExpensesCents)}
             </span>
@@ -226,23 +249,47 @@ export const SummaryView: React.FC<SummaryViewProps> = ({ t }) => {
       {/* Daily Net Profit Bar Visualization */}
       <SummaryChart transactions={allTransactions} daysCount={daysCount} />
 
+      {/* Staff Breakdown (Supervisor & Admin Only) */}
+      {isStaffLeader && staffBreakdown.length > 0 && (
+        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs space-y-3">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+            <Users className="w-4 h-4 text-indigo-600" />
+            Staff Sales Breakdown ({staffBreakdown.length})
+          </h3>
+          <div className="space-y-2">
+            {staffBreakdown.map((staff) => (
+              <div
+                key={staff.name}
+                className="p-2.5 bg-slate-50 border border-slate-200 rounded-xl flex items-center justify-between text-xs"
+              >
+                <div>
+                  <span className="font-bold text-slate-900 block">{staff.name}</span>
+                  <span className="text-[11px] text-slate-500">
+                    {staff.count} sale{staff.count !== 1 ? 's' : ''}
+                    {staff.creditCents > 0 ? ` • Credit: ${formatUsd(staff.creditCents)}` : ''}
+                  </span>
+                </div>
+                <span className="font-mono font-black text-emerald-700 text-sm">
+                  {formatUsd(staff.collectedCents)}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Payment Methods Split */}
       <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-2xs space-y-3">
         <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
           <DollarSign className="w-4 h-4 text-slate-500" />
-          Sales by Payment Method
+          Sales & Collections Breakdown
         </h3>
 
         <div className="grid grid-cols-3 gap-2 text-center text-xs">
           <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl">
-            <span className="font-bold text-emerald-950 block">Cash (USD)</span>
+            <span className="font-bold text-emerald-950 block">Cash + Repaid</span>
             <span className="text-base font-black font-mono text-emerald-800">
-              {formatUsd(cashSalesCents)}
-            </span>
-            <span className="text-[10px] text-emerald-600 block mt-0.5">
-              {totalSalesCents > 0
-                ? `${Math.round((cashSalesCents / totalSalesCents) * 100)}% of sales`
-                : '0%'}
+              {formatUsd(cashSalesCents + repaymentsCollectedCents)}
             </span>
           </div>
 
@@ -251,22 +298,12 @@ export const SummaryView: React.FC<SummaryViewProps> = ({ t }) => {
             <span className="text-base font-black font-mono text-blue-800">
               {formatUsd(ecocashSalesCents)}
             </span>
-            <span className="text-[10px] text-blue-600 block mt-0.5">
-              {totalSalesCents > 0
-                ? `${Math.round((ecocashSalesCents / totalSalesCents) * 100)}% of sales`
-                : '0%'}
-            </span>
           </div>
 
           <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl">
-            <span className="font-bold text-amber-950 block">On Credit</span>
+            <span className="font-bold text-amber-950 block">Credit Issued</span>
             <span className="text-base font-black font-mono text-amber-800">
               {formatUsd(creditSalesCents)}
-            </span>
-            <span className="text-[10px] text-amber-600 block mt-0.5">
-              {totalSalesCents > 0
-                ? `${Math.round((creditSalesCents / totalSalesCents) * 100)}% of sales`
-                : '0%'}
             </span>
           </div>
         </div>
@@ -297,7 +334,9 @@ export const SummaryView: React.FC<SummaryViewProps> = ({ t }) => {
                     <span>
                       {item.category} ({item.count} items)
                     </span>
-                    <span className="font-mono">{formatUsd(item.sumCents)} ({percent}%)</span>
+                    <span className="font-mono">
+                      {formatUsd(item.sumCents)} ({percent}%)
+                    </span>
                   </div>
                   <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
                     <div

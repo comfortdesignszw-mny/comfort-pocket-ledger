@@ -1,25 +1,14 @@
-import {StrictMode} from 'react';
-import {createRoot} from 'react-dom/client';
+import { StrictMode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { registerSW } from 'virtual:pwa-register';
 import App from './App.tsx';
 import './index.css';
 
-// Register offline-first Service Worker for PWA
-if ('serviceWorker' in navigator && process.env.NODE_ENV !== 'development') {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker
-      .register('/sw.js')
-      .then((reg) => {
-        console.log('Comfort Pocket Ledger SW registered:', reg.scope);
-      })
-      .catch((err) => {
-        console.warn('Comfort Pocket Ledger SW registration failed:', err);
-      });
-  });
-}
+// Register VitePWA Service Worker with automatic updates
+registerSW({ immediate: true });
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <App />
-  </StrictMode>,
+  </StrictMode>
 );
-

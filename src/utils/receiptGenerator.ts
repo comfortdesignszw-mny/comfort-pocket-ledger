@@ -8,7 +8,7 @@
 
 import { jsPDF } from 'jspdf';
 import { Transaction, DebtorWithBalance, AppSettings } from '../types';
-import { getAppSettings, getAllDebtors } from '../db/storage';
+import { getAppSettings, getAllDebtors, getActiveTenant } from '../db/storage';
 import { formatUsd } from './formatters';
 
 export function generateSaleReceiptPdf(
@@ -17,6 +17,7 @@ export function generateSaleReceiptPdf(
   debtor?: DebtorWithBalance | null
 ): void {
   const settings = customSettings || getAppSettings();
+  const tenant = getActiveTenant();
   
   let customer = debtor;
   if (!customer && transaction.debtorId) {
@@ -28,7 +29,7 @@ export function generateSaleReceiptPdf(
   const itemCount = items ? items.length : 1;
 
   // Calculate needed receipt height dynamically
-  const calculatedHeight = Math.max(160, 115 + (itemCount * 12) + (transaction.notes ? 10 : 0));
+  const calculatedHeight = Math.max(168, 122 + (itemCount * 12) + (transaction.notes ? 10 : 0));
 
   // Create an 80mm width standard thermal / mobile voucher receipt format
   const doc = new jsPDF({
@@ -40,19 +41,23 @@ export function generateSaleReceiptPdf(
   const pageWidth = 80;
   let y = 10;
 
-  // Header - Indigo Brand Bar
-  doc.setFillColor(79, 70, 229); // #4f46e5
+  // Header - Indigo Brand Bar (or Rose if reversed)
+  if (transaction.isReversed) {
+    doc.setFillColor(225, 29, 72);
+  } else {
+    doc.setFillColor(79, 70, 229);
+  }
   doc.rect(0, 0, pageWidth, 18, 'F');
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
-  const businessTitle = (settings.businessName || 'COMFORT POCKET LEDGER').toUpperCase();
+  const businessTitle = (tenant?.businessName || settings.businessName || 'COMFORT POCKET LEDGER').toUpperCase();
   doc.text(businessTitle, pageWidth / 2, 8, { align: 'center' });
 
   doc.setFontSize(7.5);
   doc.setFont('helvetica', 'normal');
-  doc.text('OFFICIAL SALES RECEIPT', pageWidth / 2, 13, { align: 'center' });
+  doc.text(transaction.isReversed ? 'VOID / REVERSED RECEIPT' : 'OFFICIAL SALES RECEIPT', pageWidth / 2, 13, { align: 'center' });
 
   y = 23;
 
@@ -61,19 +66,20 @@ export function generateSaleReceiptPdf(
   doc.setFontSize(7.5);
   doc.setFont('helvetica', 'normal');
 
-  if (settings.ownerName) {
-    doc.text(`Proprietor: ${settings.ownerName}`, pageWidth / 2, y, { align: 'center' });
+  if (tenant?.workspaceCode) {
+    doc.text(`Workspace: ${tenant.workspaceCode}`, pageWidth / 2, y, { align: 'center' });
     y += 4;
   }
 
-  const locationParts = [settings.address, settings.city].filter(Boolean);
+  const locationParts = [tenant?.address || settings.address, tenant?.city || settings.city].filter(Boolean);
   if (locationParts.length > 0) {
     doc.text(locationParts.join(', '), pageWidth / 2, y, { align: 'center' });
     y += 4;
   }
 
-  if (settings.phoneNumber) {
-    doc.text(`Tel / WhatsApp: ${settings.phoneNumber}`, pageWidth / 2, y, { align: 'center' });
+  const phone = tenant?.phoneWhatsapp || settings.phoneNumber;
+  if (phone) {
+    doc.text(`Tel / WhatsApp: ${phone}`, pageWidth / 2, y, { align: 'center' });
     y += 4;
   }
 
@@ -107,6 +113,9 @@ export function generateSaleReceiptPdf(
       : 'PAID - CASH (USD)';
 
   doc.text(`Payment: ${methodLabel}`, 6, y);
+  if (transaction.createdByName) {
+    doc.text(`Staff: ${transaction.createdByName}`, pageWidth - 6, y, { align: 'right' });
+  }
   y += 5;
 
   // Customer Details if Credit or specified

@@ -1,0 +1,10 @@
+name = "comfort-pocket-ledger"
+compatibility_date = "2025-11-01"
+pages_build_output_dir = "dist"
+
+# Optional: If you prefer a D1 binding instead of Env Variables/Secrets in Cloudflare Dashboard,
+# uncomment below and set your actual D1 database_name & database_id:
+# [[d1_databases]]
+# binding = "DB"
+# database_name = "comfort-ledger-db"
+# database_id = "your-d1-database-uuid"

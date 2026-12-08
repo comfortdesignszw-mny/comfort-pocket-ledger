@@ -42,7 +42,9 @@ export const SummaryChart: React.FC<SummaryChartProps> = ({
     const dayStart = d.getTime();
     const dayEnd = dayStart + 24 * 60 * 60 * 1000 - 1;
 
-    const dayTx = transactions.filter((t) => t.createdAt >= dayStart && t.createdAt <= dayEnd);
+    const dayTx = transactions.filter(
+      (t) => !t.isReversed && t.createdAt >= dayStart && t.createdAt <= dayEnd
+    );
     const dayRepayments = allDebtorPayments.filter((p) => p.createdAt >= dayStart && p.createdAt <= dayEnd);
 
     const directSalesCents = dayTx

@@ -83,6 +83,7 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
   const [editingItem, setEditingItem] = useState<StockItem | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'low_stock'>('all');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // Auto-Restock Modal state
   const [restockTargetItem, setRestockTargetItem] = useState<StockItem | null>(null);
@@ -240,9 +241,8 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
   };
 
   const handleDelete = (id: string) => {
-    if (window.confirm('Remove this item from your stock tracker?')) {
-      deleteStockItem(id);
-    }
+    deleteStockItem(id);
+    setConfirmDeleteId(null);
   };
 
   // Calculate stock summary totals
@@ -652,14 +652,33 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
                     <Edit2 className="w-3.5 h-3.5" />
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => handleDelete(item.id)}
-                    className="p-2 text-slate-400 hover:text-rose-600 rounded-lg"
-                    title="Delete item"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {confirmDeleteId === item.id ? (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(item.id)}
+                        className="px-2 py-1 bg-rose-600 text-white rounded-lg text-[10px] font-bold"
+                      >
+                        Remove
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(null)}
+                        className="px-1.5 py-1 bg-slate-100 text-slate-600 rounded-lg text-[10px] font-bold"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteId(item.id)}
+                      className="p-2 text-slate-400 hover:text-rose-600 rounded-lg"
+                      title="Delete item"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               </div>
             );

@@ -1,19 +1,15 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * 
- * Home / Today Screen
- * The #1 primary screen: Instant launch with zero onboarding wall.
- * Big thumb-friendly "+ Record Sale", "Scan to Sell", and "+ Record Expense" buttons.
- * Large Today's running totals: Total sales, Total expenses, Net profit.
+ *
+ * Home / Today Screen (RBAC-Aware & Sync-Ready)
+ * - Sales Rep: Sees ONLY their own daily sales/totals & immutable history
+ * - Supervisor: Oversees all staff sales, reverses errors, submits edit requests, compiles staff reports
+ * - Admin: Full oversight, pending approval alerts, direct edits/deletes
  */
 
 import React, { useState } from 'react';
 import {
-  ArrowDownLeft,
-  ArrowUpRight,
-  TrendingUp,
-  TrendingDown,
   Calendar,
   ChevronLeft,
   ChevronRight,
@@ -27,10 +23,11 @@ import {
   Download,
   AlertTriangle,
   FileSpreadsheet,
-  Database,
+  FileText,
   Settings as SettingsIcon,
   CheckCircle2,
   ExternalLink,
+  ShieldAlert,
 } from 'lucide-react';
 import {
   Transaction,
@@ -43,26 +40,32 @@ import {
   getAllDebtors,
   getAllStockItems,
   getAllDebtorPayments,
+  getAllEditRequests,
+  getActiveUser,
   deleteTransaction,
+  markTransactionReversedLocal,
   findStockItemByBarcode,
   exportDailyTransactionsCsv,
-  exportDailyTransactionsJson,
 } from '../db/storage';
+import { apiReverseTransaction, apiDeleteTransaction } from '../db/api';
+import { syncWithServer } from '../db/sync';
 import {
   formatUsd,
   formatDate,
-  isToday,
-  isYesterday,
-  getStartOfToday,
 } from '../utils/formatters';
 import { TransactionItem } from '../components/TransactionItem';
 import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
 import { Translations } from '../i18n/translations';
 
 interface HomeViewProps {
-  onOpenRecordModal: (type: TransactionType, editingTx?: Transaction | null, stockItem?: StockItem | null) => void;
+  onOpenRecordModal: (
+    type: TransactionType,
+    editingTx?: Transaction | null,
+    stockItem?: StockItem | null
+  ) => void;
   onNavigateToDebtors: () => void;
   onNavigateToStock?: () => void;
+  onNavigateToInvoices?: () => void;
   onNavigateToSettings?: (section?: string) => void;
   t: Translations;
 }
@@ -71,19 +74,22 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onOpenRecordModal,
   onNavigateToDebtors,
   onNavigateToStock,
+  onNavigateToInvoices,
   onNavigateToSettings,
   t,
 }) => {
-  const [selectedDayOffset, setSelectedDayOffset] = useState<number>(0); // 0 = today, 1 = yesterday, etc.
+  const [selectedDayOffset, setSelectedDayOffset] = useState<number>(0);
   const [isHomeScannerOpen, setIsHomeScannerOpen] = useState<boolean>(false);
   const [downloadNotice, setDownloadNotice] = useState<string | null>(null);
 
+  const activeUser = getActiveUser();
+  const userRole = activeUser?.role || 'sales_rep';
   const allTransactions = getAllTransactions();
   const debtorsList = getAllDebtors();
   const debtorsMap = new Map<string, DebtorWithBalance>(debtorsList.map((d) => [d.id, d]));
   const allStockItems = getAllStockItems();
+  const pendingApprovals = getAllEditRequests().filter((r) => r.status === 'pending');
 
-  // Find stock items running lower than their configured threshold
   const lowStockItems = allStockItems.filter(
     (item) => (item.quantityOnHand ?? 0) <= (item.lowStockThreshold ?? 5)
   );
@@ -95,53 +101,71 @@ export const HomeView: React.FC<HomeViewProps> = ({
   const dayStart = targetDate.getTime();
   const dayEnd = dayStart + 24 * 60 * 60 * 1000 - 1;
 
-  // Filter transactions for chosen day
   const dayTransactions = allTransactions.filter(
     (tx) => tx.createdAt >= dayStart && tx.createdAt <= dayEnd
   );
+  const activeDayTransactions = dayTransactions.filter((tx) => !tx.isReversed);
 
-  // Retrieve debtor repayments received on chosen day
   const dayDebtorPayments = getAllDebtorPayments().filter(
     (p) => p.createdAt >= dayStart && p.createdAt <= dayEnd
   );
-  const totalRepaymentsCollectedCents = dayDebtorPayments.reduce((acc, p) => acc + p.amountUsd, 0);
+  const totalRepaymentsCollectedCents = dayDebtorPayments.reduce(
+    (acc, p) => acc + p.amountUsd,
+    0
+  );
 
-  // Cash and EcoCash sales directly collected into pocket/till today
-  const directSalesCollectedCents = dayTransactions
+  const directSalesCollectedCents = activeDayTransactions
     .filter((tx) => tx.type === 'sale' && tx.paymentMethod !== 'credit')
     .reduce((acc, tx) => acc + tx.amountUsd, 0);
 
-  // Total collected sales = Direct cash/ecocash sales + Debtor repayments paid back today
   const totalSalesCents = directSalesCollectedCents + totalRepaymentsCollectedCents;
 
-  // Credit sales given to customers today (debited to their credit balances, not pocket sales)
-  const creditSalesGivenTodayCents = dayTransactions
-    .filter((tx) => tx.type === 'sale' && tx.paymentMethod === 'credit')
-    .reduce((acc, tx) => acc + tx.amountUsd, 0);
-
-  const totalExpensesCents = dayTransactions
+  const totalExpensesCents = activeDayTransactions
     .filter((tx) => tx.type === 'expense')
     .reduce((acc, tx) => acc + tx.amountUsd, 0);
 
   const netProfitCents = totalSalesCents - totalExpensesCents;
   const isNetProfit = netProfitCents >= 0;
 
-  // Total outstanding credit across all debtors
-  const totalOutstandingCreditCents = debtorsList.reduce((acc, d) => acc + Math.max(0, d.balanceCents), 0);
+  const totalOutstandingCreditCents = debtorsList.reduce(
+    (acc, d) => acc + Math.max(0, d.balanceCents),
+    0
+  );
   const activeDebtorsCount = debtorsList.filter((d) => d.balanceCents > 0).length;
 
-  const handleDelete = (id: string) => {
+  const handleDelete = async (id: string) => {
+    try {
+      await apiDeleteTransaction(id);
+    } catch {
+      // Offline or local-only fallback
+    }
     deleteTransaction(id);
+    void syncWithServer();
+    setDownloadNotice('Transaction removed.');
+    setTimeout(() => setDownloadNotice(null), 3000);
   };
 
-  const handleQuickDownloadDaily = (format: 'csv' | 'json') => {
-    if (format === 'csv') {
-      exportDailyTransactionsCsv(dayStart);
-      setDownloadNotice("Today's sales log saved to device (CSV)!");
-    } else {
-      exportDailyTransactionsJson(dayStart);
-      setDownloadNotice("Today's sales log saved to device (JSON)!");
+  const handleReverse = async (tx: Transaction, reason: string) => {
+    try {
+      await apiReverseTransaction(tx.id, reason);
+      markTransactionReversedLocal(tx.id, activeUser?.displayName || 'Supervisor', reason);
+      void syncWithServer();
+      setDownloadNotice('Sale reversed and stock quantities restored.');
+    } catch (err) {
+      setDownloadNotice(
+        err instanceof Error ? err.message : 'Connect to network to reverse synced sales.'
+      );
     }
+    setTimeout(() => setDownloadNotice(null), 3500);
+  };
+
+  const handleQuickDownloadDaily = () => {
+    exportDailyTransactionsCsv(dayStart);
+    setDownloadNotice(
+      userRole === 'sales_rep'
+        ? 'Your personal daily report saved as CSV!'
+        : 'All-staff daily sales report compiled & saved (CSV)!'
+    );
     setTimeout(() => setDownloadNotice(null), 3500);
   };
 
@@ -151,13 +175,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const handleHomeBarcodeScanned = (barcode: string) => {
     const matchedStockItem = findStockItemByBarcode(barcode);
-    if (matchedStockItem) {
-      // Stock product found: open sale form preloaded with this stock item!
-      onOpenRecordModal('sale', null, matchedStockItem);
-    } else {
-      // Open sale modal with custom barcode note
-      onOpenRecordModal('sale', null, null);
-    }
+    onOpenRecordModal('sale', null, matchedStockItem || null);
   };
 
   const getDayTitle = () => {
@@ -168,11 +186,37 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   return (
     <div className="space-y-4 pb-12" id="home-view-container">
-      {/* Toast Notice for Quick Daily Download */}
+      {/* Toast Notice */}
       {downloadNotice && (
-        <div className="p-3 bg-emerald-600 text-white rounded-2xl text-xs font-bold flex items-center gap-2 shadow-lg animate-in fade-in duration-200" id="daily-download-toast">
+        <div
+          className="p-3 bg-emerald-600 text-white rounded-2xl text-xs font-bold flex items-center gap-2 shadow-lg animate-in fade-in duration-200"
+          id="daily-download-toast"
+        >
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{downloadNotice}</span>
+        </div>
+      )}
+
+      {/* Pending Admin Approvals Alert */}
+      {userRole === 'admin' && pendingApprovals.length > 0 && (
+        <div
+          onClick={() => onNavigateToSettings?.('approvals')}
+          className="bg-amber-50 border-2 border-amber-300 rounded-3xl p-3.5 shadow-sm flex items-center justify-between gap-2 cursor-pointer hover:bg-amber-100/70 transition-colors"
+        >
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-2xl bg-amber-500 text-white flex items-center justify-center shrink-0">
+              <ShieldAlert className="w-5 h-5" />
+            </div>
+            <div>
+              <h3 className="text-xs font-black uppercase text-amber-950">
+                {pendingApprovals.length} Pending Supervisor Edit{pendingApprovals.length > 1 ? 's' : ''}
+              </h3>
+              <p className="text-[11px] text-amber-800 font-medium">
+                Tap to review & approve or reject in Settings
+              </p>
+            </div>
+          </div>
+          <ChevronRight className="w-5 h-5 text-amber-700 shrink-0" />
         </div>
       )}
 
@@ -191,8 +235,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
         <div className="flex items-center gap-1.5 font-bold text-slate-800 text-sm sm:text-base">
           <Calendar className="w-4 h-4 text-indigo-600" />
           <span className="capitalize">{getDayTitle()}</span>
-          {selectedDayOffset === 0 && (
-            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse ml-1" />
+          {userRole === 'sales_rep' && (
+            <span className="ml-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 text-[10px] font-black uppercase">
+              My Sales
+            </span>
           )}
         </div>
 
@@ -212,10 +258,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </button>
       </div>
 
-      {/* ⚠️ NOTIFICATION: LOW STOCK ALERT (If stock is running below set threshold) */}
+      {/* LOW STOCK ALERT */}
       {lowStockItems.length > 0 && (
         <div
-          className="bg-rose-50 border-2 border-rose-300 rounded-3xl p-4 shadow-sm space-y-2.5 animate-in fade-in"
+          className="bg-rose-50 border-2 border-rose-300 rounded-3xl p-4 shadow-sm space-y-2.5"
           id="low-stock-alert-notification"
         >
           <div className="flex items-start justify-between gap-2">
@@ -246,7 +292,6 @@ export const HomeView: React.FC<HomeViewProps> = ({
             </button>
           </div>
 
-          {/* Quick chips of low items */}
           <div className="flex flex-wrap gap-1.5 pt-0.5">
             {lowStockItems.slice(0, 4).map((item) => (
               <span
@@ -261,49 +306,49 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </span>
               </span>
             ))}
-            {lowStockItems.length > 4 && (
-              <span
-                onClick={onNavigateToStock}
-                className="text-[11px] font-bold px-2 py-0.5 bg-rose-200/70 text-rose-900 rounded-lg cursor-pointer"
-              >
-                +{lowStockItems.length - 4} more
-              </span>
-            )}
           </div>
         </div>
       )}
 
-      {/* TODAY'S STATS HERO - Vibrant Palette 3-Card Pattern */}
+      {/* TODAY'S STATS HERO */}
       <div className="space-y-3" id="running-total-hero">
-        {/* Net Profit Big Banner Card */}
         <div
           className={`p-4 sm:p-5 rounded-3xl text-white shadow-lg flex flex-col items-center justify-center text-center transition-all ${
-            isNetProfit ? 'bg-indigo-700 border border-indigo-600' : 'bg-slate-900 border border-slate-800'
+            isNetProfit
+              ? 'bg-indigo-700 border border-indigo-600'
+              : 'bg-slate-900 border border-slate-800'
           }`}
         >
           <div className="flex items-center gap-1.5 mb-1 text-indigo-200">
             <span className="text-xs font-black uppercase tracking-widest">
-              {selectedDayOffset === 0 ? t.netProfit : 'Day Net Profit'}
+              {userRole === 'sales_rep'
+                ? 'My Net Collected'
+                : selectedDayOffset === 0
+                ? t.netProfit
+                : 'Day Net Profit'}
             </span>
-            {isNetProfit ? (
-              <span className="px-2 py-0.5 rounded-full bg-emerald-500/30 text-emerald-300 text-[10px] font-bold">
-                {t.profit}
-              </span>
-            ) : (
-              <span className="px-2 py-0.5 rounded-full bg-rose-500/30 text-rose-300 text-[10px] font-bold">
-                {t.loss}
-              </span>
-            )}
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                isNetProfit
+                  ? 'bg-emerald-500/30 text-emerald-300'
+                  : 'bg-rose-500/30 text-rose-300'
+              }`}
+            >
+              {isNetProfit ? t.profit : t.loss}
+            </span>
           </div>
           <div className="text-4xl sm:text-5xl font-black font-mono tracking-tight text-white my-1">
             {formatUsd(netProfitCents)}
           </div>
           <p className="text-[11px] text-indigo-200/90 font-medium">
-            {selectedDayOffset === 0 ? "Today's live balance after all costs" : 'Net earnings for selected date'}
+            {userRole === 'sales_rep'
+              ? 'Your personal collected sales minus expenses'
+              : selectedDayOffset === 0
+              ? "Business live balance across all staff today"
+              : 'Net earnings for selected date'}
           </p>
         </div>
 
-        {/* 2-Column Split: Total Sales (Border-4 Emerald) & Total Expenses (Border-4 Rose) */}
         <div className="grid grid-cols-2 gap-3">
           <div className="bg-white p-3.5 sm:p-4 rounded-3xl border-4 border-emerald-500 shadow-sm flex flex-col items-center justify-center text-center">
             <span className="text-emerald-700 font-black text-xs uppercase tracking-wider mb-1">
@@ -325,7 +370,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </div>
       </div>
 
-      {/* #1 ACTION: QUICK SALE & EXPENSE BUTTONS + SCAN TO SELL */}
+      {/* #1 ACTION: QUICK SALE & EXPENSE BUTTONS + SCAN TO SELL + INVOICES */}
       <div className="space-y-2.5" id="quick-action-buttons">
         <div className="grid grid-cols-2 gap-3">
           <button
@@ -349,20 +394,33 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </button>
         </div>
 
-        {/* Scan to Sell Quick Button */}
-        <button
-          type="button"
-          id="btn-scan-to-sell-main"
-          onClick={() => setIsHomeScannerOpen(true)}
-          className="w-full py-3 px-4 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-2xl shadow-md border-b-4 border-indigo-800 flex items-center justify-center gap-2 font-black text-sm uppercase tracking-wider transition-transform active:scale-98"
-        >
-          <Camera className="w-4 h-4" />
-          <Barcode className="w-4 h-4" />
-          <span>{t.scanToSell}</span>
-        </button>
+        <div className="grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            id="btn-scan-to-sell-main"
+            onClick={() => setIsHomeScannerOpen(true)}
+            className="py-3 px-3 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-2xl shadow-md border-b-4 border-indigo-800 flex items-center justify-center gap-1.5 font-black text-xs sm:text-sm uppercase tracking-wider transition-transform active:scale-98"
+          >
+            <Camera className="w-4 h-4" />
+            <Barcode className="w-4 h-4" />
+            <span>{t.scanToSell}</span>
+          </button>
+
+          {onNavigateToInvoices && (
+            <button
+              type="button"
+              id="btn-open-invoices-main"
+              onClick={onNavigateToInvoices}
+              className="py-3 px-3 bg-slate-900 hover:bg-slate-800 active:bg-slate-950 text-white rounded-2xl shadow-md border-b-4 border-slate-700 flex items-center justify-center gap-1.5 font-black text-xs sm:text-sm uppercase tracking-wider transition-transform active:scale-98"
+            >
+              <FileText className="w-4 h-4 text-amber-300" />
+              <span>Invoices / Quotes</span>
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* 📥 NOTIFICATION: END OF DAY DAILY SALES LOGS SAVE & DOWNLOAD */}
+      {/* END OF DAY LOGS & STAFF REPORTS */}
       <div
         className="bg-emerald-50/90 rounded-3xl p-4 sm:p-5 shadow-sm border border-emerald-200 flex flex-col gap-3"
         id="end-of-day-log-notification"
@@ -378,26 +436,29 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   {t.endOfDayLog}
                 </h3>
                 <span className="text-[10px] font-bold px-2 py-0.5 bg-emerald-200 text-emerald-900 rounded-full">
-                  Daily Log
+                  {userRole === 'sales_rep' ? 'My Report' : 'All Staff'}
                 </span>
               </div>
               <p className="text-[11px] text-emerald-800 font-medium mt-0.5">
-                {t.endOfDayPrompt}
+                {userRole === 'sales_rep'
+                  ? 'Export only your own daily sales & receipt log to CSV/JSON.'
+                  : 'Compile daily sales across all staff with per-rep breakdown.'}
               </p>
             </div>
           </div>
         </div>
 
-        {/* Action Buttons: 1-Tap Download + Direct Link to Settings Backup & Export */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
           <button
             type="button"
             id="btn-download-todays-tx-direct"
-            onClick={() => handleQuickDownloadDaily('csv')}
+            onClick={handleQuickDownloadDaily}
             className="py-3 px-3 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white rounded-2xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-transform active:scale-98 shadow-xs border-b-2 border-emerald-800"
           >
             <FileSpreadsheet className="w-4 h-4" />
-            <span>{t.downloadTodaysTransactions}</span>
+            <span>
+              {userRole === 'sales_rep' ? t.downloadMyReport : t.compileStaffReports}
+            </span>
           </button>
 
           <button
@@ -407,13 +468,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
             className="py-3 px-3 bg-white hover:bg-emerald-100 active:bg-emerald-200 border border-emerald-300 text-emerald-900 rounded-2xl text-xs font-black tracking-wider flex items-center justify-center gap-1.5 transition-colors"
           >
             <SettingsIcon className="w-3.5 h-3.5 text-emerald-700" />
-            <span>Settings » {t.backupAndExportSection || 'Export CSV / JSON'}</span>
+            <span>Settings » {t.backupAndExportSection}</span>
             <ExternalLink className="w-3.5 h-3.5 text-emerald-700 ml-0.5" />
           </button>
         </div>
       </div>
 
-      {/* OUTSTANDING CREDIT SECTION - Vibrant Orange Banner */}
+      {/* OUTSTANDING CREDIT BANNER */}
       {totalOutstandingCreditCents > 0 && (
         <div
           onClick={onNavigateToDebtors}
@@ -445,10 +506,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
       <div className="space-y-2.5 pt-2" id="today-transactions-section">
         <div className="flex items-center justify-between px-1">
           <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
-            {selectedDayOffset === 0 ? t.todayTransactions : `${getDayTitle()} Records`} ({dayTransactions.length})
+            {selectedDayOffset === 0 ? t.todayTransactions : `${getDayTitle()} Records`} (
+            {dayTransactions.length})
           </h3>
           {dayTransactions.length > 0 && (
-            <span className="text-[11px] text-slate-400 font-medium">Tap row for options</span>
+            <span className="text-[11px] text-slate-400 font-medium">
+              {userRole === 'sales_rep' ? 'Immutable receipts' : 'Tap ⋮ for actions'}
+            </span>
           )}
         </div>
 
@@ -465,7 +529,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 {selectedDayOffset === 0 ? t.noTransactionsToday : 'No records for this day'}
               </p>
               <p className="text-xs text-slate-500 mt-0.5">
-                Tap the green button above to record your first sale or scan a barcode!
+                Tap "+ Record Sale" above to record your first sale and generate a receipt!
               </p>
             </div>
           </div>
@@ -476,7 +540,9 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 key={tx.id}
                 transaction={tx}
                 debtorsMap={debtorsMap}
+                userRole={userRole}
                 onEdit={handleEdit}
+                onReverse={handleReverse}
                 onDelete={handleDelete}
               />
             ))}
@@ -484,7 +550,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
         )}
       </div>
 
-      {/* Home Camera Barcode Scanner for instant Scan to Sell */}
+      {/* Camera Barcode Scanner */}
       <BarcodeScannerModal
         isOpen={isHomeScannerOpen}
         onClose={() => setIsHomeScannerOpen(false)}

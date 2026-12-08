@@ -1,15 +1,20 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * 
- * Local SQLite/Drift-style database layer for Comfort Pocket Ledger.
- * 
+ *
+ * Tenant-Isolated Offline-First Local Database + Sync Queue Layer
+ *
  * Architectural Guarantees:
- * 1. 100% Offline-First: Zero network calls. All data persists on-device.
- * 2. Integer Cents Precision: Every financial value is an integer count of cents.
- * 3. Computed Balance: Debtor balances are derived in real-time from ledger records,
- *    preventing synchronization drift.
- * 4. High Performance: Efficient memory caching + indexed lookup for 2,000+ records.
+ * 1. Multi-Tenant Isolation: Every tenant workspace is stored under its own
+ *    namespaced storage keys (`pocket_ledger_t_<tenantId>_*`), preventing any
+ *    cross-business data leakage on shared devices.
+ * 2. Offline-First & Bidirectional Sync Ready: Records track `syncStatus: 'pending' | 'synced'`
+ *    and sync automatically with Cloudflare D1 / SQLite when online.
+ * 3. Integer Cents Precision & Computed Balances: Debtor balances sum only
+ *    active (non-reversed) credit sales minus repayments.
+ * 4. Role-Based Visibility & Exports: Sales Reps see/export only their own records;
+ *    Supervisors & Admins oversee all tenant records & compile multi-staff reports.
+ * 5. Fresh Devices Start Empty: Zero fake/demo auto-seeding on boot.
  */
 
 import {
@@ -21,19 +26,27 @@ import {
   AppSettings,
   DebtorWithBalance,
   ExpenseCategory,
+  Tenant,
+  StaffUser,
+  OfflineSessionRecord,
+  InvoiceQuote,
+  TransactionEditRequest,
+  AuditLogEntry,
+  TransactionLineItem,
+  PaymentMethod,
 } from '../types';
-import { formatUsd } from '../utils/formatters';
+import { hashPin } from '../utils/formatters';
 
-const STORAGE_KEYS = {
-  TRANSACTIONS: 'pocket_ledger_transactions_v1',
-  DEBTORS: 'pocket_ledger_debtors_v1',
-  DEBTOR_PAYMENTS: 'pocket_ledger_debtor_payments_v1',
-  STOCK_ITEMS: 'pocket_ledger_stock_items_v1',
-  VENDOR: 'pocket_ledger_vendor_v1',
-  SETTINGS: 'pocket_ledger_settings_v1',
-};
+const SESSION_KEY = 'pocket_ledger_active_session_v2';
+const OFFLINE_CREDS_KEY = 'pocket_ledger_offline_creds_v2';
+const LAST_WORKSPACE_HINT_KEY = 'pocket_ledger_last_workspace_v2';
+const GLOBAL_SETTINGS_KEY = 'pocket_ledger_settings_v1';
 
-// Event listener subscribers for reactive state updates (Riverpod-style)
+function tenantKey(tenantId: string, suffix: string): string {
+  return `pocket_ledger_t_${tenantId}_${suffix}`;
+}
+
+// Event listener subscribers for reactive state updates
 type StateChangeCallback = () => void;
 const subscribers: Set<StateChangeCallback> = new Set();
 let dbVersion = 0;
@@ -49,7 +62,7 @@ export function subscribeToDatabase(callback: StateChangeCallback): () => void {
   };
 }
 
-function notifySubscribers() {
+function notifySubscribers(triggerSync = false) {
   dbVersion++;
   subscribers.forEach((cb) => {
     try {
@@ -58,20 +71,34 @@ function notifySubscribers() {
       console.error('Error notifying database subscriber:', e);
     }
   });
+  if (triggerSync && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('pocket-ledger:local-mutation'));
+  }
 }
 
-// In-memory cache for fast, synchronous querying on low-spec devices
+// -------------------------------------------------------------
+// IN-MEMORY CACHES (TENANT-SCOPED)
+// -------------------------------------------------------------
+
+let activeSession: OfflineSessionRecord | null = null;
+let loadedTenantId: string | null = null;
+
 let transactionsCache: Transaction[] = [];
 let debtorsCache: Debtor[] = [];
 let debtorPaymentsCache: DebtorPayment[] = [];
 let stockItemsCache: StockItem[] = [];
+let invoicesQuotesCache: InvoiceQuote[] = [];
+let editRequestsCache: TransactionEditRequest[] = [];
+let staffUsersCache: StaffUser[] = [];
+let auditLogsCache: AuditLogEntry[] = [];
 let vendorCache: Vendor | null = null;
+
 let settingsCache: AppSettings = {
-  businessName: "",
-  ownerName: "",
-  address: "",
-  city: "Harare",
-  phoneNumber: "",
+  businessName: '',
+  ownerName: '',
+  address: '',
+  city: 'Harare',
+  phoneNumber: '',
   language: 'en',
   pinHash: null,
   isPinEnabled: false,
@@ -81,85 +108,383 @@ let settingsCache: AppSettings = {
 
 let isInitialized = false;
 
-export function initDatabase(): void {
-  if (isInitialized) return;
-
+function loadGlobalSettings(): void {
   try {
-    const rawVendor = localStorage.getItem(STORAGE_KEYS.VENDOR);
-    if (rawVendor) {
-      vendorCache = JSON.parse(rawVendor);
-    } else {
-      vendorCache = {
-        id: 'vendor-1',
-        businessName: "",
-        ownerName: "",
-        address: "",
-        city: "Harare",
-        phoneNumber: "",
-        createdAt: Date.now(),
-      };
-      localStorage.setItem(STORAGE_KEYS.VENDOR, JSON.stringify(vendorCache));
-    }
-
-    const rawSettings = localStorage.getItem(STORAGE_KEYS.SETTINGS);
+    const rawSettings = localStorage.getItem(GLOBAL_SETTINGS_KEY);
     if (rawSettings) {
       settingsCache = { ...settingsCache, ...JSON.parse(rawSettings) };
-    } else {
-      localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settingsCache));
     }
+  } catch (e) {
+    console.error('Failed to read global settings:', e);
+  }
+}
 
-    const rawDebtors = localStorage.getItem(STORAGE_KEYS.DEBTORS);
+function loadTenantDataIntoCache(tenant: Tenant, user?: StaffUser | null): void {
+  const tid = tenant.id;
+  loadedTenantId = tid;
+
+  try {
+    const rawTx = localStorage.getItem(tenantKey(tid, 'transactions'));
+    transactionsCache = rawTx ? JSON.parse(rawTx) : [];
+
+    const rawDebtors = localStorage.getItem(tenantKey(tid, 'debtors'));
     debtorsCache = rawDebtors ? JSON.parse(rawDebtors) : [];
 
-    const rawDebtorPayments = localStorage.getItem(STORAGE_KEYS.DEBTOR_PAYMENTS);
-    debtorPaymentsCache = rawDebtorPayments ? JSON.parse(rawDebtorPayments) : [];
+    const rawPayments = localStorage.getItem(tenantKey(tid, 'debtor_payments'));
+    debtorPaymentsCache = rawPayments ? JSON.parse(rawPayments) : [];
 
-    const rawTransactions = localStorage.getItem(STORAGE_KEYS.TRANSACTIONS);
-    transactionsCache = rawTransactions ? JSON.parse(rawTransactions) : [];
-
-    const rawStock = localStorage.getItem(STORAGE_KEYS.STOCK_ITEMS);
+    const rawStock = localStorage.getItem(tenantKey(tid, 'stock_items'));
     stockItemsCache = rawStock ? JSON.parse(rawStock) : [];
 
-    // Production policy: Fresh devices start with an empty state (no auto-seeding sample data)
+    const rawInvoices = localStorage.getItem(tenantKey(tid, 'invoices_quotes'));
+    invoicesQuotesCache = rawInvoices ? JSON.parse(rawInvoices) : [];
 
-    isInitialized = true;
+    const rawEditReqs = localStorage.getItem(tenantKey(tid, 'edit_requests'));
+    editRequestsCache = rawEditReqs ? JSON.parse(rawEditReqs) : [];
+
+    const rawStaff = localStorage.getItem(tenantKey(tid, 'staff_users'));
+    staffUsersCache = rawStaff ? JSON.parse(rawStaff) : [];
+
+    vendorCache = {
+      id: tenant.id,
+      businessName: tenant.businessName,
+      ownerName: user?.displayName || '',
+      address: tenant.address,
+      city: tenant.city,
+      phoneNumber: tenant.phoneWhatsapp,
+      createdAt: tenant.createdAt,
+    };
+
+    settingsCache = {
+      ...settingsCache,
+      businessName: tenant.businessName,
+      ownerName: user?.displayName || settingsCache.ownerName,
+      address: tenant.address,
+      city: tenant.city,
+      phoneNumber: tenant.phoneWhatsapp,
+    };
+    localStorage.setItem(GLOBAL_SETTINGS_KEY, JSON.stringify(settingsCache));
   } catch (err) {
-    console.error('Failed to initialize local database:', err);
+    console.error('Failed loading tenant caches:', err);
+  }
+}
+
+function clearCachesOnly(): void {
+  loadedTenantId = null;
+  transactionsCache = [];
+  debtorsCache = [];
+  debtorPaymentsCache = [];
+  stockItemsCache = [];
+  invoicesQuotesCache = [];
+  editRequestsCache = [];
+  staffUsersCache = [];
+  auditLogsCache = [];
+  vendorCache = null;
+}
+
+export function initDatabase(): void {
+  if (isInitialized) return;
+  loadGlobalSettings();
+
+  try {
+    const rawSession = localStorage.getItem(SESSION_KEY);
+    if (rawSession) {
+      const parsed = JSON.parse(rawSession) as OfflineSessionRecord;
+      if (parsed?.tenant?.id && parsed?.user?.id) {
+        activeSession = parsed;
+        loadTenantDataIntoCache(parsed.tenant, parsed.user);
+      }
+    }
+  } catch (err) {
+    console.error('Failed to restore active session:', err);
+  }
+
+  isInitialized = true;
+}
+
+// -------------------------------------------------------------
+// SESSION & OFFLINE CREDENTIALS MANAGEMENT
+// -------------------------------------------------------------
+
+export function getActiveSession(): OfflineSessionRecord | null {
+  initDatabase();
+  return activeSession;
+}
+
+export function getActiveTenant(): Tenant | null {
+  initDatabase();
+  return activeSession?.tenant || null;
+}
+
+export function getActiveUser(): StaffUser | null {
+  initDatabase();
+  return activeSession?.user || null;
+}
+
+export function getLastWorkspaceHint(): string {
+  try {
+    return localStorage.getItem(LAST_WORKSPACE_HINT_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+async function saveOfflinePinCredential(
+  tenant: Tenant,
+  user: StaffUser,
+  plainPin: string
+): Promise<void> {
+  try {
+    const salt = `${tenant.id}:${user.username.toLowerCase()}`;
+    const pinHash = await hashPin(`${salt}:${plainPin}`);
+    const raw = localStorage.getItem(OFFLINE_CREDS_KEY);
+    const list: OfflineSessionRecord[] = raw ? JSON.parse(raw) : [];
+    const filtered = list.filter(
+      (item) => !(item.tenant.id === tenant.id && item.user.id === user.id)
+    );
+    filtered.unshift({
+      tenant,
+      user,
+      offlinePinSalt: salt,
+      offlinePinHash: pinHash,
+    });
+    localStorage.setItem(OFFLINE_CREDS_KEY, JSON.stringify(filtered.slice(0, 20)));
+  } catch (e) {
+    console.error('Offline credential store error:', e);
+  }
+}
+
+export async function verifyOfflineLogin(
+  workspaceIdentifier: string,
+  username: string,
+  pin: string
+): Promise<OfflineSessionRecord | null> {
+  try {
+    const raw = localStorage.getItem(OFFLINE_CREDS_KEY);
+    if (!raw) return null;
+    const list: OfflineSessionRecord[] = JSON.parse(raw);
+    const cleanWs = workspaceIdentifier.trim().toLowerCase();
+    const cleanUser = username.trim().toLowerCase().replace(/\s+/g, '');
+
+    for (const rec of list) {
+      const wsMatches =
+        rec.tenant.workspaceCode.toLowerCase() === cleanWs ||
+        rec.tenant.businessName.toLowerCase() === cleanWs ||
+        rec.tenant.id.toLowerCase() === cleanWs;
+      if (!wsMatches) continue;
+      if (rec.user.username.toLowerCase() !== cleanUser) continue;
+      if (!rec.user.isActive || rec.user.mustChangePin) continue;
+
+      const salt = rec.offlinePinSalt || `${rec.tenant.id}:${cleanUser}`;
+      const computed = await hashPin(`${salt}:${pin}`);
+      if (computed === rec.offlinePinHash) {
+        return rec;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function setActiveSession(
+  tenant: Tenant,
+  user: StaffUser,
+  plainPinForOffline?: string
+): Promise<void> {
+  initDatabase();
+  const prevTenantId = activeSession?.tenant?.id;
+  activeSession = {
+    tenant,
+    user,
+    lastSyncedAt: activeSession?.lastSyncedAt,
+  };
+
+  try {
+    localStorage.setItem(SESSION_KEY, JSON.stringify(activeSession));
+    localStorage.setItem(LAST_WORKSPACE_HINT_KEY, tenant.workspaceCode);
+  } catch (e) {
+    console.error('Persist session error:', e);
+  }
+
+  if (plainPinForOffline && !user.mustChangePin) {
+    await saveOfflinePinCredential(tenant, user, plainPinForOffline);
+  }
+
+  if (prevTenantId !== tenant.id || loadedTenantId !== tenant.id) {
+    clearCachesOnly();
+    loadTenantDataIntoCache(tenant, user);
+  } else {
+    settingsCache = {
+      ...settingsCache,
+      businessName: tenant.businessName,
+      ownerName: user.displayName,
+      address: tenant.address,
+      city: tenant.city,
+      phoneNumber: tenant.phoneWhatsapp,
+    };
+    localStorage.setItem(GLOBAL_SETTINGS_KEY, JSON.stringify(settingsCache));
+  }
+
+  notifySubscribers(false);
+}
+
+export function updateActiveTenantLocal(tenant: Tenant): void {
+  initDatabase();
+  if (!activeSession) return;
+  activeSession = { ...activeSession, tenant };
+  localStorage.setItem(SESSION_KEY, JSON.stringify(activeSession));
+  settingsCache = {
+    ...settingsCache,
+    businessName: tenant.businessName,
+    address: tenant.address,
+    city: tenant.city,
+    phoneNumber: tenant.phoneWhatsapp,
+  };
+  localStorage.setItem(GLOBAL_SETTINGS_KEY, JSON.stringify(settingsCache));
+  if (vendorCache) {
+    vendorCache = {
+      ...vendorCache,
+      businessName: tenant.businessName,
+      address: tenant.address,
+      city: tenant.city,
+      phoneNumber: tenant.phoneWhatsapp,
+    };
+  }
+  notifySubscribers(false);
+}
+
+export function clearActiveSession(): void {
+  initDatabase();
+  activeSession = null;
+  try {
+    localStorage.removeItem(SESSION_KEY);
+  } catch {
+    // ignore
+  }
+  clearCachesOnly();
+  notifySubscribers(false);
+}
+
+// -------------------------------------------------------------
+// PERSISTENCE HELPERS (STRICTLY SCOPED TO TENANT ID)
+// -------------------------------------------------------------
+
+function currentTid(): string {
+  return activeSession?.tenant?.id || 'local_default';
+}
+
+function persistTransactions() {
+  try {
+    localStorage.setItem(tenantKey(currentTid(), 'transactions'), JSON.stringify(transactionsCache));
+  } catch (e) {
+    console.error('LocalStorage persist error:', e);
+  }
+}
+
+function persistDebtors() {
+  try {
+    localStorage.setItem(tenantKey(currentTid(), 'debtors'), JSON.stringify(debtorsCache));
+  } catch (e) {
+    console.error('LocalStorage persist error:', e);
+  }
+}
+
+function persistDebtorPayments() {
+  try {
+    localStorage.setItem(
+      tenantKey(currentTid(), 'debtor_payments'),
+      JSON.stringify(debtorPaymentsCache)
+    );
+  } catch (e) {
+    console.error('LocalStorage persist error:', e);
+  }
+}
+
+function persistStock() {
+  try {
+    localStorage.setItem(tenantKey(currentTid(), 'stock_items'), JSON.stringify(stockItemsCache));
+  } catch (e) {
+    console.error('LocalStorage persist error:', e);
+  }
+}
+
+function persistInvoicesQuotes() {
+  try {
+    localStorage.setItem(
+      tenantKey(currentTid(), 'invoices_quotes'),
+      JSON.stringify(invoicesQuotesCache)
+    );
+  } catch (e) {
+    console.error('LocalStorage persist error:', e);
+  }
+}
+
+function persistEditRequests() {
+  try {
+    localStorage.setItem(tenantKey(currentTid(), 'edit_requests'), JSON.stringify(editRequestsCache));
+  } catch (e) {
+    console.error('LocalStorage persist error:', e);
+  }
+}
+
+function persistStaffUsers() {
+  try {
+    localStorage.setItem(tenantKey(currentTid(), 'staff_users'), JSON.stringify(staffUsersCache));
+  } catch (e) {
+    console.error('LocalStorage persist error:', e);
   }
 }
 
 // -------------------------------------------------------------
-// TRANSACTIONS DAO
+// TRANSACTIONS DAO (RBAC + IMMUTABLE SALES REPS)
 // -------------------------------------------------------------
 
 export function getAllTransactions(): Transaction[] {
   initDatabase();
-  // Return sorted by date descending (newest first)
-  return [...transactionsCache].sort((a, b) => b.createdAt - a.createdAt);
+  const user = activeSession?.user;
+  const rows =
+    user && user.role === 'sales_rep'
+      ? transactionsCache.filter(
+          (t) => !t.createdByUserId || t.createdByUserId === user.id
+        )
+      : transactionsCache;
+
+  return [...rows].sort((a, b) => b.createdAt - a.createdAt);
 }
 
 export function getTransactionsBetween(startMs: number, endMs: number): Transaction[] {
-  initDatabase();
-  return transactionsCache.filter((t) => t.createdAt >= startMs && t.createdAt <= endMs);
+  return getAllTransactions().filter((t) => t.createdAt >= startMs && t.createdAt <= endMs);
 }
 
 export function getTransactionById(id: string): Transaction | undefined {
-  initDatabase();
-  return transactionsCache.find((t) => t.id === id);
+  return getAllTransactions().find((t) => t.id === id);
 }
 
-export function saveTransaction(tx: Omit<Transaction, 'id' | 'createdAt'> & { id?: string; createdAt?: number }): Transaction {
+export function saveTransaction(
+  tx: Omit<Transaction, 'id' | 'createdAt'> & { id?: string; createdAt?: number }
+): Transaction {
   initDatabase();
+  const user = activeSession?.user;
+  const tenant = activeSession?.tenant;
   const id = tx.id || `tx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const createdAt = tx.createdAt || Date.now();
+
+  const existingIndex = transactionsCache.findIndex((t) => t.id === id);
+  const existing = existingIndex >= 0 ? transactionsCache[existingIndex] : null;
 
   const newTx: Transaction = {
     ...tx,
     id,
+    tenantId: tx.tenantId || existing?.tenantId || tenant?.id,
+    createdByUserId: tx.createdByUserId || existing?.createdByUserId || user?.id,
+    createdByName: tx.createdByName || existing?.createdByName || user?.displayName,
     createdAt,
+    updatedAt: Date.now(),
+    isReversed: tx.isReversed ?? existing?.isReversed ?? false,
+    syncStatus: 'pending',
   };
 
-  const existingIndex = transactionsCache.findIndex((t) => t.id === id);
   if (existingIndex >= 0) {
     transactionsCache[existingIndex] = newTx;
   } else {
@@ -167,8 +492,59 @@ export function saveTransaction(tx: Omit<Transaction, 'id' | 'createdAt'> & { id
   }
 
   persistTransactions();
-  notifySubscribers();
+  notifySubscribers(true);
   return newTx;
+}
+
+export function markTransactionReversedLocal(
+  id: string,
+  reversedByName: string,
+  reason: string
+): boolean {
+  initDatabase();
+  const idx = transactionsCache.findIndex((t) => t.id === id);
+  if (idx < 0) return false;
+  const tx = transactionsCache[idx];
+  transactionsCache[idx] = {
+    ...tx,
+    isReversed: true,
+    reversedByUserId: activeSession?.user?.id || null,
+    reversedByName,
+    reversedReason: reason,
+    reversedAt: Date.now(),
+    updatedAt: Date.now(),
+  };
+
+  // Restore local stock quantities immediately for responsive UI
+  if (tx.type === 'sale') {
+    if (tx.items && tx.items.length > 0) {
+      tx.items.forEach((item) => {
+        if (item.stockItemId && item.quantity > 0) {
+          const sIdx = stockItemsCache.findIndex((s) => s.id === item.stockItemId);
+          if (sIdx >= 0) {
+            stockItemsCache[sIdx] = {
+              ...stockItemsCache[sIdx],
+              quantityOnHand: (stockItemsCache[sIdx].quantityOnHand || 0) + item.quantity,
+            };
+          }
+        }
+      });
+      persistStock();
+    } else if (tx.stockItemId && tx.quantitySold && tx.quantitySold > 0) {
+      const sIdx = stockItemsCache.findIndex((s) => s.id === tx.stockItemId);
+      if (sIdx >= 0) {
+        stockItemsCache[sIdx] = {
+          ...stockItemsCache[sIdx],
+          quantityOnHand: (stockItemsCache[sIdx].quantityOnHand || 0) + tx.quantitySold,
+        };
+        persistStock();
+      }
+    }
+  }
+
+  persistTransactions();
+  notifySubscribers(false);
+  return true;
 }
 
 export function deleteTransaction(id: string): boolean {
@@ -177,18 +553,10 @@ export function deleteTransaction(id: string): boolean {
   transactionsCache = transactionsCache.filter((t) => t.id !== id);
   if (transactionsCache.length !== initialLength) {
     persistTransactions();
-    notifySubscribers();
+    notifySubscribers(false);
     return true;
   }
   return false;
-}
-
-function persistTransactions() {
-  try {
-    localStorage.setItem(STORAGE_KEYS.TRANSACTIONS, JSON.stringify(transactionsCache));
-  } catch (e) {
-    console.error('LocalStorage persist error:', e);
-  }
 }
 
 // -------------------------------------------------------------
@@ -198,37 +566,36 @@ function persistTransactions() {
 export function getAllDebtors(): DebtorWithBalance[] {
   initDatabase();
 
-  return debtorsCache.map((debtor) => {
-    // 1. Calculate sum of credit sales for this debtor
-    const creditSales = transactionsCache.filter(
-      (t) => t.paymentMethod === 'credit' && t.debtorId === debtor.id
-    );
-    const totalCreditCents = creditSales.reduce((acc, t) => acc + t.amountUsd, 0);
+  return debtorsCache
+    .map((debtor) => {
+      // Only active (non-reversed) credit sales accrue to debtor balance
+      const creditSales = transactionsCache.filter(
+        (t) => !t.isReversed && t.paymentMethod === 'credit' && t.debtorId === debtor.id
+      );
+      const totalCreditCents = creditSales.reduce((acc, t) => acc + t.amountUsd, 0);
 
-    // 2. Calculate sum of repayments made by this debtor
-    const payments = debtorPaymentsCache.filter((p) => p.debtorId === debtor.id);
-    const totalPaidCents = payments.reduce((acc, p) => acc + p.amountUsd, 0);
+      const payments = debtorPaymentsCache.filter((p) => p.debtorId === debtor.id);
+      const totalPaidCents = payments.reduce((acc, p) => acc + p.amountUsd, 0);
 
-    // 3. Current computed balance owed
-    const balanceCents = totalCreditCents - totalPaidCents;
+      const balanceCents = totalCreditCents - totalPaidCents;
 
-    // Determine last activity date
-    let lastActivityAt = debtor.createdAt;
-    creditSales.forEach((s) => {
-      if (s.createdAt > lastActivityAt) lastActivityAt = s.createdAt;
-    });
-    payments.forEach((p) => {
-      if (p.createdAt > lastActivityAt) lastActivityAt = p.createdAt;
-    });
+      let lastActivityAt = debtor.createdAt;
+      creditSales.forEach((s) => {
+        if (s.createdAt > lastActivityAt) lastActivityAt = s.createdAt;
+      });
+      payments.forEach((p) => {
+        if (p.createdAt > lastActivityAt) lastActivityAt = p.createdAt;
+      });
 
-    return {
-      ...debtor,
-      balanceCents,
-      totalCreditCents,
-      totalPaidCents,
-      lastActivityAt,
-    };
-  }).sort((a, b) => b.balanceCents - a.balanceCents); // Sorted highest balance owed first!
+      return {
+        ...debtor,
+        balanceCents,
+        totalCreditCents,
+        totalPaidCents,
+        lastActivityAt,
+      };
+    })
+    .sort((a, b) => b.balanceCents - a.balanceCents);
 }
 
 export function getDebtorById(id: string): DebtorWithBalance | undefined {
@@ -239,14 +606,18 @@ export function createDebtor(name: string, phoneNumber?: string | null): Debtor 
   initDatabase();
   const newDebtor: Debtor = {
     id: `debtor_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    tenantId: activeSession?.tenant?.id,
+    createdByUserId: activeSession?.user?.id,
     name: name.trim(),
     phoneNumber: phoneNumber?.trim() || null,
     createdAt: Date.now(),
+    updatedAt: Date.now(),
+    syncStatus: 'pending',
   };
 
   debtorsCache.unshift(newDebtor);
   persistDebtors();
-  notifySubscribers();
+  notifySubscribers(true);
   return newDebtor;
 }
 
@@ -256,8 +627,10 @@ export function updateDebtor(id: string, name: string, phoneNumber?: string | nu
   if (debtor) {
     debtor.name = name.trim();
     debtor.phoneNumber = phoneNumber?.trim() || null;
+    debtor.updatedAt = Date.now();
+    debtor.syncStatus = 'pending';
     persistDebtors();
-    notifySubscribers();
+    notifySubscribers(true);
     return true;
   }
   return false;
@@ -266,15 +639,15 @@ export function updateDebtor(id: string, name: string, phoneNumber?: string | nu
 export function deleteDebtor(id: string): boolean {
   initDatabase();
   debtorsCache = debtorsCache.filter((d) => d.id !== id);
-  // Also clean up linked payments
   debtorPaymentsCache = debtorPaymentsCache.filter((p) => p.debtorId !== id);
-  // Remove link from transactions but preserve the sales record
-  transactionsCache = transactionsCache.map((t) => (t.debtorId === id ? { ...t, debtorId: null } : t));
+  transactionsCache = transactionsCache.map((t) =>
+    t.debtorId === id ? { ...t, debtorId: null } : t
+  );
 
   persistDebtors();
   persistDebtorPayments();
   persistTransactions();
-  notifySubscribers();
+  notifySubscribers(false);
   return true;
 }
 
@@ -292,7 +665,7 @@ export function getDebtorHistory(debtorId: string): {
 } {
   initDatabase();
   const creditSales = transactionsCache.filter(
-    (t) => t.paymentMethod === 'credit' && t.debtorId === debtorId
+    (t) => !t.isReversed && t.paymentMethod === 'credit' && t.debtorId === debtorId
   );
   const payments = debtorPaymentsCache.filter((p) => p.debtorId === debtorId);
 
@@ -327,15 +700,20 @@ export function recordDebtorPayment(
   initDatabase();
   const payment: DebtorPayment = {
     id: `pay_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    tenantId: activeSession?.tenant?.id,
     debtorId,
+    createdByUserId: activeSession?.user?.id,
+    createdByName: activeSession?.user?.displayName,
     amountUsd: amountCents,
     createdAt: createdAt || Date.now(),
+    updatedAt: Date.now(),
     notes: notes?.trim() || null,
+    syncStatus: 'pending',
   };
 
   debtorPaymentsCache.unshift(payment);
   persistDebtorPayments();
-  notifySubscribers();
+  notifySubscribers(true);
   return payment;
 }
 
@@ -343,29 +721,20 @@ export function deleteDebtorPayment(paymentId: string): boolean {
   initDatabase();
   debtorPaymentsCache = debtorPaymentsCache.filter((p) => p.id !== paymentId);
   persistDebtorPayments();
-  notifySubscribers();
+  notifySubscribers(false);
   return true;
 }
 
 export function getAllDebtorPayments(): DebtorPayment[] {
   initDatabase();
-  return [...debtorPaymentsCache].sort((a, b) => b.createdAt - a.createdAt);
-}
-
-function persistDebtors() {
-  try {
-    localStorage.setItem(STORAGE_KEYS.DEBTORS, JSON.stringify(debtorsCache));
-  } catch (e) {
-    console.error('LocalStorage persist error:', e);
-  }
-}
-
-function persistDebtorPayments() {
-  try {
-    localStorage.setItem(STORAGE_KEYS.DEBTOR_PAYMENTS, JSON.stringify(debtorPaymentsCache));
-  } catch (e) {
-    console.error('LocalStorage persist error:', e);
-  }
+  const user = activeSession?.user;
+  const rows =
+    user && user.role === 'sales_rep'
+      ? debtorPaymentsCache.filter(
+          (p) => !p.createdByUserId || p.createdByUserId === user.id
+        )
+      : debtorPaymentsCache;
+  return [...rows].sort((a, b) => b.createdAt - a.createdAt);
 }
 
 // -------------------------------------------------------------
@@ -396,12 +765,15 @@ export function saveStockItem(item: Omit<StockItem, 'id'> & { id?: string }): St
   const newItem: StockItem = {
     ...item,
     id,
+    tenantId: item.tenantId || activeSession?.tenant?.id,
     barcode: item.barcode?.trim() || null,
     costPriceUsd: item.costPriceUsd !== undefined ? item.costPriceUsd : null,
     sellingPriceUsd: item.sellingPriceUsd !== undefined ? item.sellingPriceUsd : null,
     lowStockThreshold: item.lowStockThreshold !== undefined ? item.lowStockThreshold : 5,
     category: item.category || null,
     lastRestockedAt: item.lastRestockedAt || Date.now(),
+    updatedAt: Date.now(),
+    syncStatus: 'pending',
   };
 
   const existingIdx = stockItemsCache.findIndex((s) => s.id === id);
@@ -412,7 +784,7 @@ export function saveStockItem(item: Omit<StockItem, 'id'> & { id?: string }): St
   }
 
   persistStock();
-  notifySubscribers();
+  notifySubscribers(true);
   return newItem;
 }
 
@@ -433,12 +805,14 @@ export function restockStockItem(
     costPriceUsd: costPriceUsd !== undefined ? costPriceUsd : item.costPriceUsd,
     sellingPriceUsd: sellingPriceUsd !== undefined ? sellingPriceUsd : item.sellingPriceUsd,
     lastRestockedAt: Date.now(),
+    updatedAt: Date.now(),
+    syncStatus: 'pending',
   };
 
   const idx = stockItemsCache.findIndex((s) => s.id === id);
   stockItemsCache[idx] = updatedItem;
   persistStock();
-  notifySubscribers();
+  notifySubscribers(true);
   return updatedItem;
 }
 
@@ -451,16 +825,20 @@ export function decrementStockQuantity(id: string, quantitySold: number): StockI
   const updatedItem: StockItem = {
     ...item,
     quantityOnHand: Math.max(0, currentQty - quantitySold),
+    updatedAt: Date.now(),
+    syncStatus: 'pending',
   };
 
   const idx = stockItemsCache.findIndex((s) => s.id === id);
   stockItemsCache[idx] = updatedItem;
   persistStock();
-  notifySubscribers();
+  notifySubscribers(true);
   return updatedItem;
 }
 
-export function decrementStockForItems(items: Array<{ stockItemId?: string | null; quantity: number }>): void {
+export function decrementStockForItems(
+  items: Array<{ stockItemId?: string | null; quantity: number }>
+): void {
   initDatabase();
   let hasChanges = false;
   items.forEach(({ stockItemId, quantity }) => {
@@ -471,6 +849,8 @@ export function decrementStockForItems(items: Array<{ stockItemId?: string | nul
         stockItemsCache[idx] = {
           ...stockItemsCache[idx],
           quantityOnHand: Math.max(0, currentQty - quantity),
+          updatedAt: Date.now(),
+          syncStatus: 'pending',
         };
         hasChanges = true;
       }
@@ -478,7 +858,7 @@ export function decrementStockForItems(items: Array<{ stockItemId?: string | nul
   });
   if (hasChanges) {
     persistStock();
-    notifySubscribers();
+    notifySubscribers(true);
   }
 }
 
@@ -486,16 +866,337 @@ export function deleteStockItem(id: string): boolean {
   initDatabase();
   stockItemsCache = stockItemsCache.filter((s) => s.id !== id);
   persistStock();
-  notifySubscribers();
+  notifySubscribers(false);
   return true;
 }
 
-function persistStock() {
-  try {
-    localStorage.setItem(STORAGE_KEYS.STOCK_ITEMS, JSON.stringify(stockItemsCache));
-  } catch (e) {
-    console.error('LocalStorage persist error:', e);
+// -------------------------------------------------------------
+// INVOICES & QUOTATIONS DAO
+// -------------------------------------------------------------
+
+export function getAllInvoicesQuotes(): InvoiceQuote[] {
+  initDatabase();
+  const user = activeSession?.user;
+  const rows =
+    user && user.role === 'sales_rep'
+      ? invoicesQuotesCache.filter(
+          (doc) => !doc.createdByUserId || doc.createdByUserId === user.id
+        )
+      : invoicesQuotesCache;
+  return [...rows].sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export function saveInvoiceQuote(
+  doc: Omit<InvoiceQuote, 'id' | 'createdAt' | 'docNumber'> & {
+    id?: string;
+    createdAt?: number;
+    docNumber?: string;
   }
+): InvoiceQuote {
+  initDatabase();
+  const user = activeSession?.user;
+  const tenant = activeSession?.tenant;
+  const id = doc.id || `doc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const prefix = doc.docType === 'quotation' ? 'QUO' : 'INV';
+  const count = invoicesQuotesCache.filter((d) => d.docType === doc.docType).length + 1;
+  const docNumber =
+    doc.docNumber || `${prefix}-${String(count).padStart(4, '0')}`;
+
+  const existingIdx = invoicesQuotesCache.findIndex((d) => d.id === id);
+  const existing = existingIdx >= 0 ? invoicesQuotesCache[existingIdx] : null;
+
+  const saved: InvoiceQuote = {
+    ...doc,
+    id,
+    docNumber,
+    tenantId: doc.tenantId || existing?.tenantId || tenant?.id,
+    createdByUserId: doc.createdByUserId || existing?.createdByUserId || user?.id,
+    createdByName: doc.createdByName || existing?.createdByName || user?.displayName,
+    createdAt: doc.createdAt || existing?.createdAt || Date.now(),
+    updatedAt: Date.now(),
+    syncStatus: 'pending',
+  };
+
+  if (existingIdx >= 0) {
+    invoicesQuotesCache[existingIdx] = saved;
+  } else {
+    invoicesQuotesCache.unshift(saved);
+  }
+
+  persistInvoicesQuotes();
+  notifySubscribers(true);
+  return saved;
+}
+
+export function convertQuoteToInvoice(quoteId: string): InvoiceQuote | null {
+  initDatabase();
+  const quote = invoicesQuotesCache.find((d) => d.id === quoteId);
+  if (!quote || quote.docType !== 'quotation') return null;
+
+  // Mark quote as converted
+  quote.status = 'converted';
+  quote.updatedAt = Date.now();
+  quote.syncStatus = 'pending';
+
+  // Create fresh invoice inheriting items
+  const invoice = saveInvoiceQuote({
+    docType: 'invoice',
+    customerId: quote.customerId,
+    customerName: quote.customerName,
+    customerPhone: quote.customerPhone,
+    customerAddress: quote.customerAddress,
+    items: quote.items,
+    subtotalUsd: quote.subtotalUsd,
+    discountUsd: quote.discountUsd,
+    totalUsd: quote.totalUsd,
+    status: 'sent',
+    dueOrValidUntil: Date.now() + 7 * 24 * 60 * 60 * 1000,
+    notes: quote.notes ? `${quote.notes} (From ${quote.docNumber})` : `Converted from ${quote.docNumber}`,
+  });
+
+  persistInvoicesQuotes();
+  notifySubscribers(true);
+  return invoice;
+}
+
+export function convertInvoiceToSale(
+  invoiceId: string,
+  paymentMethod: PaymentMethod = 'cash',
+  debtorId?: string | null
+): { invoice: InvoiceQuote; transaction: Transaction } | null {
+  initDatabase();
+  const idx = invoicesQuotesCache.findIndex((d) => d.id === invoiceId);
+  if (idx < 0) return null;
+  const inv = invoicesQuotesCache[idx];
+  if (inv.status === 'paid' && inv.convertedTxId) return null;
+
+  const lineItems: TransactionLineItem[] = inv.items || [];
+  const tx = saveTransaction({
+    type: 'sale',
+    amountUsd: inv.totalUsd,
+    description: `${inv.docNumber}: ${inv.customerName} (${lineItems.map((i) => i.name).join(', ')})`,
+    paymentMethod,
+    debtorId: paymentMethod === 'credit' ? debtorId || inv.customerId || null : null,
+    items: lineItems,
+    quantitySold: lineItems.reduce((acc, i) => acc + i.quantity, 0),
+    notes: `Paid from Invoice ${inv.docNumber}`,
+  });
+
+  if (lineItems.length > 0) {
+    decrementStockForItems(lineItems);
+  }
+
+  inv.status = 'paid';
+  inv.convertedTxId = tx.id;
+  inv.updatedAt = Date.now();
+  inv.syncStatus = 'pending';
+  invoicesQuotesCache[idx] = inv;
+
+  persistInvoicesQuotes();
+  notifySubscribers(true);
+  return { invoice: inv, transaction: tx };
+}
+
+export function deleteInvoiceQuote(id: string): boolean {
+  initDatabase();
+  const len = invoicesQuotesCache.length;
+  invoicesQuotesCache = invoicesQuotesCache.filter((d) => d.id !== id);
+  if (invoicesQuotesCache.length !== len) {
+    persistInvoicesQuotes();
+    notifySubscribers(false);
+    return true;
+  }
+  return false;
+}
+
+// -------------------------------------------------------------
+// SUPERVISOR EDIT REQUESTS & TEAM CACHE
+// -------------------------------------------------------------
+
+export function getAllEditRequests(): TransactionEditRequest[] {
+  initDatabase();
+  return [...editRequestsCache].sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export function getStaffUsers(): StaffUser[] {
+  initDatabase();
+  return [...staffUsersCache];
+}
+
+export function setStaffUsersLocal(users: StaffUser[]): void {
+  initDatabase();
+  staffUsersCache = users;
+  persistStaffUsers();
+  notifySubscribers(false);
+}
+
+export function getAuditLogsLocal(): AuditLogEntry[] {
+  initDatabase();
+  return [...auditLogsCache];
+}
+
+export function setAuditLogsLocal(logs: AuditLogEntry[]): void {
+  initDatabase();
+  auditLogsCache = logs;
+  notifySubscribers(false);
+}
+
+// -------------------------------------------------------------
+// BIDIRECTIONAL SYNC HELPERS
+// -------------------------------------------------------------
+
+export function collectPendingSyncPayload(): {
+  transactions: Transaction[];
+  debtors: Debtor[];
+  debtorPayments: DebtorPayment[];
+  stockItems: StockItem[];
+  invoicesQuotes: InvoiceQuote[];
+} {
+  initDatabase();
+  const user = activeSession?.user;
+  return {
+    transactions: transactionsCache.filter((t) => {
+      if (t.syncStatus !== 'pending') return false;
+      // Sales Reps only push new/pending items they created
+      if (user?.role === 'sales_rep' && t.createdByUserId && t.createdByUserId !== user.id) {
+        return false;
+      }
+      return true;
+    }),
+    debtors: debtorsCache.filter((d) => d.syncStatus === 'pending'),
+    debtorPayments: debtorPaymentsCache.filter((p) => p.syncStatus === 'pending'),
+    stockItems: stockItemsCache.filter((s) => s.syncStatus === 'pending'),
+    invoicesQuotes: invoicesQuotesCache.filter((i) => i.syncStatus === 'pending'),
+  };
+}
+
+export function markSyncedIds(acceptedIds: {
+  transactions: string[];
+  debtors: string[];
+  debtorPayments: string[];
+  stockItems: string[];
+  invoicesQuotes: string[];
+}): void {
+  initDatabase();
+  const txSet = new Set(acceptedIds.transactions);
+  const debSet = new Set(acceptedIds.debtors);
+  const paySet = new Set(acceptedIds.debtorPayments);
+  const stockSet = new Set(acceptedIds.stockItems);
+  const invSet = new Set(acceptedIds.invoicesQuotes);
+
+  transactionsCache = transactionsCache.map((t) =>
+    txSet.has(t.id) ? { ...t, syncStatus: 'synced' } : t
+  );
+  debtorsCache = debtorsCache.map((d) =>
+    debSet.has(d.id) ? { ...d, syncStatus: 'synced' } : d
+  );
+  debtorPaymentsCache = debtorPaymentsCache.map((p) =>
+    paySet.has(p.id) ? { ...p, syncStatus: 'synced' } : p
+  );
+  stockItemsCache = stockItemsCache.map((s) =>
+    stockSet.has(s.id) ? { ...s, syncStatus: 'synced' } : s
+  );
+  invoicesQuotesCache = invoicesQuotesCache.map((i) =>
+    invSet.has(i.id) ? { ...i, syncStatus: 'synced' } : i
+  );
+
+  persistTransactions();
+  persistDebtors();
+  persistDebtorPayments();
+  persistStock();
+  persistInvoicesQuotes();
+}
+
+export function hydrateFromSyncPull(payload: {
+  syncedAt: number;
+  tenant: Tenant | null;
+  transactions: Transaction[];
+  debtors: Debtor[];
+  debtorPayments: DebtorPayment[];
+  stockItems: StockItem[];
+  invoicesQuotes: InvoiceQuote[];
+  editRequests: TransactionEditRequest[];
+  staffUsers: StaffUser[];
+}): void {
+  initDatabase();
+  if (!activeSession) return;
+
+  if (payload.tenant && payload.tenant.id === activeSession.tenant.id) {
+    activeSession = {
+      ...activeSession,
+      tenant: payload.tenant,
+      lastSyncedAt: payload.syncedAt,
+    };
+    localStorage.setItem(SESSION_KEY, JSON.stringify(activeSession));
+    settingsCache = {
+      ...settingsCache,
+      businessName: payload.tenant.businessName,
+      address: payload.tenant.address,
+      city: payload.tenant.city,
+      phoneNumber: payload.tenant.phoneWhatsapp,
+    };
+    localStorage.setItem(GLOBAL_SETTINGS_KEY, JSON.stringify(settingsCache));
+  }
+
+  // Merge keeping any unsynced local pending mutations that haven't pushed yet
+  const pendingTx = transactionsCache.filter((t) => t.syncStatus === 'pending');
+  const serverTxMap = new Map(payload.transactions.map((t) => [t.id, t]));
+  pendingTx.forEach((p) => {
+    if (!serverTxMap.has(p.id)) serverTxMap.set(p.id, p);
+  });
+  transactionsCache = Array.from(serverTxMap.values()).sort((a, b) => b.createdAt - a.createdAt);
+
+  const pendingDebtors = debtorsCache.filter((d) => d.syncStatus === 'pending');
+  const serverDebMap = new Map(payload.debtors.map((d) => [d.id, d]));
+  pendingDebtors.forEach((p) => {
+    if (!serverDebMap.has(p.id)) serverDebMap.set(p.id, p);
+  });
+  debtorsCache = Array.from(serverDebMap.values());
+
+  const pendingPays = debtorPaymentsCache.filter((p) => p.syncStatus === 'pending');
+  const serverPayMap = new Map(payload.debtorPayments.map((p) => [p.id, p]));
+  pendingPays.forEach((p) => {
+    if (!serverPayMap.has(p.id)) serverPayMap.set(p.id, p);
+  });
+  debtorPaymentsCache = Array.from(serverPayMap.values());
+
+  const pendingStock = stockItemsCache.filter((s) => s.syncStatus === 'pending');
+  const serverStockMap = new Map(payload.stockItems.map((s) => [s.id, s]));
+  pendingStock.forEach((p) => {
+    if (!serverStockMap.has(p.id)) serverStockMap.set(p.id, p);
+  });
+  stockItemsCache = Array.from(serverStockMap.values());
+
+  const pendingInv = invoicesQuotesCache.filter((i) => i.syncStatus === 'pending');
+  const serverInvMap = new Map(payload.invoicesQuotes.map((i) => [i.id, i]));
+  pendingInv.forEach((p) => {
+    if (!serverInvMap.has(p.id)) serverInvMap.set(p.id, p);
+  });
+  invoicesQuotesCache = Array.from(serverInvMap.values()).sort((a, b) => b.createdAt - a.createdAt);
+
+  editRequestsCache = payload.editRequests || [];
+  staffUsersCache = payload.staffUsers || [];
+
+  persistTransactions();
+  persistDebtors();
+  persistDebtorPayments();
+  persistStock();
+  persistInvoicesQuotes();
+  persistEditRequests();
+  persistStaffUsers();
+
+  notifySubscribers(false);
+}
+
+export function getPendingSyncCount(): number {
+  initDatabase();
+  return (
+    transactionsCache.filter((t) => t.syncStatus === 'pending').length +
+    debtorsCache.filter((d) => d.syncStatus === 'pending').length +
+    debtorPaymentsCache.filter((p) => p.syncStatus === 'pending').length +
+    stockItemsCache.filter((s) => s.syncStatus === 'pending').length +
+    invoicesQuotesCache.filter((i) => i.syncStatus === 'pending').length
+  );
 }
 
 // -------------------------------------------------------------
@@ -511,11 +1212,11 @@ export function updateAppSettings(partial: Partial<AppSettings>): AppSettings {
   initDatabase();
   settingsCache = { ...settingsCache, ...partial };
   try {
-    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settingsCache));
+    localStorage.setItem(GLOBAL_SETTINGS_KEY, JSON.stringify(settingsCache));
   } catch (e) {
     console.error('Settings persist error:', e);
   }
-  notifySubscribers();
+  notifySubscribers(false);
   return settingsCache;
 }
 
@@ -533,7 +1234,7 @@ export function updateVendor(
 ): Vendor {
   initDatabase();
   vendorCache = {
-    id: vendorCache?.id || 'vendor-1',
+    id: vendorCache?.id || currentTid(),
     businessName: businessName.trim(),
     ownerName: ownerName.trim(),
     address: address !== undefined ? address.trim() : vendorCache?.address,
@@ -541,11 +1242,6 @@ export function updateVendor(
     phoneNumber: phoneNumber !== undefined ? phoneNumber.trim() : vendorCache?.phoneNumber,
     createdAt: vendorCache?.createdAt || Date.now(),
   };
-  try {
-    localStorage.setItem(STORAGE_KEYS.VENDOR, JSON.stringify(vendorCache));
-  } catch (e) {
-    console.error('Vendor persist error:', e);
-  }
   updateAppSettings({
     businessName: vendorCache.businessName || '',
     ownerName: vendorCache.ownerName || '',
@@ -557,7 +1253,7 @@ export function updateVendor(
 }
 
 // -------------------------------------------------------------
-// EXPORT & BACKUP ENGINE
+// ROLE-SCOPED EXPORT & MULTI-STAFF DAILY REPORTING ENGINE
 // -------------------------------------------------------------
 
 export function exportDataAsCsv(): void {
@@ -565,54 +1261,83 @@ export function exportDataAsCsv(): void {
   const transactions = getAllTransactions();
   const debtors = getAllDebtors();
   const debtorMap = new Map(debtors.map((d) => [d.id, d.name]));
+  const activeUser = activeSession?.user;
+  const tenant = activeSession?.tenant;
 
-  // 1. Transactions CSV
-  let csvContent = 'Date,Time,Type,Amount (USD),Category/Payment Method,Customer (Debtor),Description,Notes\n';
+  let csvContent = `COMFORT POCKET LEDGER - FULL EXPORT\n`;
+  if (tenant) {
+    csvContent += `Business:,"${tenant.businessName} (${tenant.workspaceCode})"\n`;
+  }
+  if (activeUser) {
+    csvContent += `Exported By:,"${activeUser.displayName} (${activeUser.role.toUpperCase()})"\n\n`;
+  }
+
+  csvContent += 'Date,Time,Staff Member,Type,Status,Amount (USD),Category/Payment Method,Customer (Debtor),Description,Notes\n';
 
   transactions.forEach((tx) => {
     const d = new Date(tx.createdAt);
     const dateStr = d.toISOString().split('T')[0];
     const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const debtorName = tx.debtorId ? (debtorMap.get(tx.debtorId) || 'Unknown') : '';
-    const catOrMethod = tx.type === 'expense' ? (tx.category || 'Expense') : tx.paymentMethod.toUpperCase();
+    const staffName = (tx.createdByName || activeUser?.displayName || 'Staff').replace(/"/g, '""');
+    const debtorName = tx.debtorId ? debtorMap.get(tx.debtorId) || 'Unknown' : '';
+    const catOrMethod =
+      tx.type === 'expense' ? tx.category || 'Expense' : tx.paymentMethod.toUpperCase();
+    const status = tx.isReversed ? 'REVERSED' : 'ACTIVE';
     const cleanDesc = (tx.description || '').replace(/"/g, '""');
     const cleanNotes = (tx.notes || '').replace(/"/g, '""');
 
-    csvContent += `"${dateStr}","${timeStr}","${tx.type.toUpperCase()}","${(tx.amountUsd / 100).toFixed(2)}","${catOrMethod}","${debtorName}","${cleanDesc}","${cleanNotes}"\n`;
+    csvContent += `"${dateStr}","${timeStr}","${staffName}","${tx.type.toUpperCase()}","${status}","${(
+      tx.amountUsd / 100
+    ).toFixed(2)}","${catOrMethod}","${debtorName}","${cleanDesc}","${cleanNotes}"\n`;
   });
 
-  csvContent += '\n\n--- OUTSTANDING CREDIT / DEBTORS ---\n';
-  csvContent += 'Customer Name,Phone Number,Total Credit Taken (USD),Total Repaid (USD),Current Balance Owed (USD)\n';
-
-  debtors.forEach((d) => {
-    csvContent += `"${d.name}","${d.phoneNumber || ''}","${(d.totalCreditCents / 100).toFixed(2)}","${(d.totalPaidCents / 100).toFixed(2)}","${(d.balanceCents / 100).toFixed(2)}"\n`;
-  });
+  if (!activeUser || activeUser.role !== 'sales_rep') {
+    csvContent += '\n\n--- OUTSTANDING CREDIT / DEBTORS ---\n';
+    csvContent += 'Customer Name,Phone Number,Total Credit Taken (USD),Total Repaid (USD),Current Balance Owed (USD)\n';
+    debtors.forEach((d) => {
+      csvContent += `"${d.name}","${d.phoneNumber || ''}","${(d.totalCreditCents / 100).toFixed(
+        2
+      )}","${(d.totalPaidCents / 100).toFixed(2)}","${(d.balanceCents / 100).toFixed(2)}"\n`;
+    });
+  }
 
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.setAttribute('href', url);
-  link.setAttribute('download', `pocket_ledger_backup_${new Date().toISOString().split('T')[0]}.csv`);
+  link.setAttribute(
+    'download',
+    `pocket_ledger_${activeUser?.role || 'backup'}_${new Date().toISOString().split('T')[0]}.csv`
+  );
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
 }
 
-export function exportDailyTransactionsCsv(targetTimestamp?: number): void {
+export function exportDailyTransactionsCsv(targetTimestamp?: number, filterUserId?: string): void {
   initDatabase();
+  const activeUser = activeSession?.user;
+  const tenant = activeSession?.tenant;
+
   const targetDate = targetTimestamp ? new Date(targetTimestamp) : new Date();
   targetDate.setHours(0, 0, 0, 0);
   const dayStart = targetDate.getTime();
   const dayEnd = dayStart + 24 * 60 * 60 * 1000 - 1;
   const dateIso = targetDate.toISOString().split('T')[0];
 
-  const dailyTx = transactionsCache.filter(
-    (tx) => tx.createdAt >= dayStart && tx.createdAt <= dayEnd
-  ).sort((a, b) => a.createdAt - b.createdAt);
+  // Role scoping: Sales Reps ONLY see/export their own transactions
+  let dailyTx = getAllTransactions()
+    .filter((tx) => tx.createdAt >= dayStart && tx.createdAt <= dayEnd)
+    .sort((a, b) => a.createdAt - b.createdAt);
 
-  const dailyPayments = debtorPaymentsCache.filter(
-    (p) => p.createdAt >= dayStart && p.createdAt <= dayEnd
-  ).sort((a, b) => a.createdAt - b.createdAt);
+  let dailyPayments = getAllDebtorPayments()
+    .filter((p) => p.createdAt >= dayStart && p.createdAt <= dayEnd)
+    .sort((a, b) => a.createdAt - b.createdAt);
+
+  if (filterUserId && activeUser?.role !== 'sales_rep') {
+    dailyTx = dailyTx.filter((t) => t.createdByUserId === filterUserId);
+    dailyPayments = dailyPayments.filter((p) => p.createdByUserId === filterUserId);
+  }
 
   const debtors = getAllDebtors();
   const debtorMap = new Map(debtors.map((d) => [d.id, d.name]));
@@ -623,18 +1348,27 @@ export function exportDailyTransactionsCsv(targetTimestamp?: number): void {
   let debtorRepaymentsCents = 0;
   let totalExpensesCents = 0;
 
+  const staffTotals = new Map<
+    string,
+    { name: string; collectedCents: number; creditCents: number; txCount: number }
+  >();
+
   let csvContent = `COMFORT POCKET LEDGER - DAILY SALES LOG FOR ${dateIso}\n`;
-  csvContent += `Business:,"${vendorCache?.businessName || 'Market Trader'}"\n`;
-  csvContent += `Owner:,"${vendorCache?.ownerName || 'Vendor'}"\n`;
+  csvContent += `Business:,"${tenant?.businessName || settingsCache.businessName || 'Pocket Ledger'}"\n`;
+  csvContent += `Workspace Code:,"${tenant?.workspaceCode || 'LOCAL'}"\n`;
+  csvContent += `Prepared By:,"${activeUser?.displayName || settingsCache.ownerName || 'Staff'} (${
+    activeUser?.role?.toUpperCase() || 'USER'
+  })"\n`;
   csvContent += `Generated:,"${new Date().toLocaleString()}"\n\n`;
 
-  csvContent += 'Time,Type,Amount (USD),Payment/Category,Customer (Debtor),Description,Notes\n';
+  csvContent += 'Time,Staff Member,Type,Status,Amount (USD),Payment/Category,Customer (Debtor),Description,Notes\n';
 
-  // Merge transactions and debtor payments in chronological order
   const combinedEntries: Array<{
     createdAt: number;
     timeStr: string;
+    staffName: string;
     type: string;
+    status: string;
     amountUsd: number;
     paymentOrCategory: string;
     debtorName: string;
@@ -645,25 +1379,48 @@ export function exportDailyTransactionsCsv(targetTimestamp?: number): void {
   dailyTx.forEach((tx) => {
     const d = new Date(tx.createdAt);
     const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const debtorName = tx.debtorId ? (debtorMap.get(tx.debtorId) || 'Customer') : '';
-    const catOrMethod = tx.type === 'expense' ? (tx.category || 'Expense') : tx.paymentMethod.toUpperCase();
-    
-    if (tx.type === 'sale') {
-      if (tx.paymentMethod === 'cash') cashSalesCents += tx.amountUsd;
-      else if (tx.paymentMethod === 'ecocash') ecocashSalesCents += tx.amountUsd;
-      else if (tx.paymentMethod === 'credit') creditSalesCents += tx.amountUsd;
-    } else {
-      totalExpensesCents += tx.amountUsd;
+    const staffName = tx.createdByName || activeUser?.displayName || 'Staff';
+    const debtorName = tx.debtorId ? debtorMap.get(tx.debtorId) || 'Customer' : '';
+    const catOrMethod =
+      tx.type === 'expense' ? tx.category || 'Expense' : tx.paymentMethod.toUpperCase();
+
+    if (!tx.isReversed) {
+      if (tx.type === 'sale') {
+        if (tx.paymentMethod === 'cash') cashSalesCents += tx.amountUsd;
+        else if (tx.paymentMethod === 'ecocash') ecocashSalesCents += tx.amountUsd;
+        else if (tx.paymentMethod === 'credit') creditSalesCents += tx.amountUsd;
+
+        const key = tx.createdByUserId || staffName;
+        const curr = staffTotals.get(key) || {
+          name: staffName,
+          collectedCents: 0,
+          creditCents: 0,
+          txCount: 0,
+        };
+        if (tx.paymentMethod === 'credit') {
+          curr.creditCents += tx.amountUsd;
+        } else {
+          curr.collectedCents += tx.amountUsd;
+        }
+        curr.txCount += 1;
+        staffTotals.set(key, curr);
+      } else {
+        totalExpensesCents += tx.amountUsd;
+      }
     }
 
     combinedEntries.push({
       createdAt: tx.createdAt,
       timeStr,
+      staffName,
       type: tx.type.toUpperCase(),
-      amountUsd: tx.amountUsd,
+      status: tx.isReversed ? 'REVERSED' : 'ACTIVE',
+      amountUsd: tx.isReversed ? 0 : tx.amountUsd,
       paymentOrCategory: catOrMethod,
       debtorName,
-      description: tx.description || '',
+      description: tx.isReversed
+        ? `[REVERSED: ${tx.reversedReason || 'Cancelled'}] ${tx.description || ''}`
+        : tx.description || '',
       notes: tx.notes || '',
     });
   });
@@ -672,12 +1429,26 @@ export function exportDailyTransactionsCsv(targetTimestamp?: number): void {
     const d = new Date(p.createdAt);
     const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     const debtorName = debtorMap.get(p.debtorId) || 'Customer';
+    const staffName = p.createdByName || activeUser?.displayName || 'Staff';
     debtorRepaymentsCents += p.amountUsd;
+
+    const key = p.createdByUserId || staffName;
+    const curr = staffTotals.get(key) || {
+      name: staffName,
+      collectedCents: 0,
+      creditCents: 0,
+      txCount: 0,
+    };
+    curr.collectedCents += p.amountUsd;
+    curr.txCount += 1;
+    staffTotals.set(key, curr);
 
     combinedEntries.push({
       createdAt: p.createdAt,
       timeStr,
+      staffName,
       type: 'DEBT_REPAYMENT',
+      status: 'ACTIVE',
       amountUsd: p.amountUsd,
       paymentOrCategory: 'CASH (REPAID)',
       debtorName,
@@ -691,11 +1462,14 @@ export function exportDailyTransactionsCsv(targetTimestamp?: number): void {
   combinedEntries.forEach((entry) => {
     const cleanDesc = entry.description.replace(/"/g, '""');
     const cleanNotes = entry.notes.replace(/"/g, '""');
-    csvContent += `"${entry.timeStr}","${entry.type}","${(entry.amountUsd / 100).toFixed(2)}","${entry.paymentOrCategory}","${entry.debtorName}","${cleanDesc}","${cleanNotes}"\n`;
+    const cleanStaff = entry.staffName.replace(/"/g, '""');
+    csvContent += `"${entry.timeStr}","${cleanStaff}","${entry.type}","${entry.status}","${(
+      entry.amountUsd / 100
+    ).toFixed(2)}","${entry.paymentOrCategory}","${entry.debtorName}","${cleanDesc}","${cleanNotes}"\n`;
   });
 
-  // Collected Daily Sales = Cash Sales + EcoCash Sales + Debtor Repayments Received Today
-  const totalCollectedDailySalesCents = cashSalesCents + ecocashSalesCents + debtorRepaymentsCents;
+  const totalCollectedDailySalesCents =
+    cashSalesCents + ecocashSalesCents + debtorRepaymentsCents;
   const netProfitCents = totalCollectedDailySalesCents - totalExpensesCents;
 
   csvContent += '\n--- DAILY RECONCILIATION SUMMARY ---\n';
@@ -707,31 +1481,50 @@ export function exportDailyTransactionsCsv(targetTimestamp?: number): void {
   csvContent += `Net Profit/Loss (USD),${(netProfitCents / 100).toFixed(2)}\n`;
   csvContent += `Credit Sales Recorded (Debtors A/C) (USD),${(creditSalesCents / 100).toFixed(2)}\n`;
 
+  if (!activeUser || activeUser.role !== 'sales_rep') {
+    csvContent += '\n--- PER-STAFF SALES BREAKDOWN ---\n';
+    csvContent += 'Staff Member,Sales Count,Collected Sales (USD),Credit Issued (USD)\n';
+    staffTotals.forEach((s) => {
+      csvContent += `"${s.name}",${s.txCount},"${(s.collectedCents / 100).toFixed(2)}","${(
+        s.creditCents / 100
+      ).toFixed(2)}"\n`;
+    });
+  }
+
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.setAttribute('href', url);
-  link.setAttribute('download', `daily_sales_log_${dateIso}.csv`);
+  const suffix = activeUser?.role === 'sales_rep' ? `_${activeUser.username}` : '_all_staff';
+  link.setAttribute('download', `daily_sales_log_${dateIso}${suffix}.csv`);
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
 }
 
-export function exportDailyTransactionsJson(targetTimestamp?: number): void {
+export function exportDailyTransactionsJson(targetTimestamp?: number, filterUserId?: string): void {
   initDatabase();
+  const activeUser = activeSession?.user;
+  const tenant = activeSession?.tenant;
+
   const targetDate = targetTimestamp ? new Date(targetTimestamp) : new Date();
   targetDate.setHours(0, 0, 0, 0);
   const dayStart = targetDate.getTime();
   const dayEnd = dayStart + 24 * 60 * 60 * 1000 - 1;
   const dateIso = targetDate.toISOString().split('T')[0];
 
-  const dailyTx = transactionsCache.filter(
-    (tx) => tx.createdAt >= dayStart && tx.createdAt <= dayEnd
-  ).sort((a, b) => a.createdAt - b.createdAt);
+  let dailyTx = getAllTransactions()
+    .filter((tx) => tx.createdAt >= dayStart && tx.createdAt <= dayEnd)
+    .sort((a, b) => a.createdAt - b.createdAt);
 
-  const dailyPayments = debtorPaymentsCache.filter(
-    (p) => p.createdAt >= dayStart && p.createdAt <= dayEnd
-  ).sort((a, b) => a.createdAt - b.createdAt);
+  let dailyPayments = getAllDebtorPayments()
+    .filter((p) => p.createdAt >= dayStart && p.createdAt <= dayEnd)
+    .sort((a, b) => a.createdAt - b.createdAt);
+
+  if (filterUserId && activeUser?.role !== 'sales_rep') {
+    dailyTx = dailyTx.filter((t) => t.createdByUserId === filterUserId);
+    dailyPayments = dailyPayments.filter((p) => p.createdByUserId === filterUserId);
+  }
 
   let cashSalesCents = 0;
   let ecocashSalesCents = 0;
@@ -740,6 +1533,7 @@ export function exportDailyTransactionsJson(targetTimestamp?: number): void {
   let totalExpensesCents = 0;
 
   dailyTx.forEach((tx) => {
+    if (tx.isReversed) return;
     if (tx.type === 'sale') {
       if (tx.paymentMethod === 'cash') cashSalesCents += tx.amountUsd;
       else if (tx.paymentMethod === 'ecocash') ecocashSalesCents += tx.amountUsd;
@@ -753,14 +1547,18 @@ export function exportDailyTransactionsJson(targetTimestamp?: number): void {
     debtorRepaymentsCents += p.amountUsd;
   });
 
-  const totalCollectedDailySalesCents = cashSalesCents + ecocashSalesCents + debtorRepaymentsCents;
+  const totalCollectedDailySalesCents =
+    cashSalesCents + ecocashSalesCents + debtorRepaymentsCents;
   const netProfitCents = totalCollectedDailySalesCents - totalExpensesCents;
 
   const dailyExport = {
     logType: 'Daily Sales & Expense Log',
     date: dateIso,
     exportedAt: new Date().toISOString(),
-    vendor: vendorCache,
+    tenant: tenant || vendorCache,
+    exportedBy: activeUser
+      ? { id: activeUser.id, username: activeUser.username, role: activeUser.role }
+      : null,
     summary: {
       collectedDailySalesUsd: totalCollectedDailySalesCents / 100,
       cashSalesUsd: cashSalesCents / 100,
@@ -790,14 +1588,15 @@ export function exportDailyTransactionsJson(targetTimestamp?: number): void {
 export function exportFullJsonBackup(): void {
   initDatabase();
   const fullBackup = {
-    version: '1.0.0',
+    version: '2.0.0',
     exportedAt: new Date().toISOString(),
-    vendor: vendorCache,
+    tenant: activeSession?.tenant || vendorCache,
     settings: settingsCache,
-    transactions: transactionsCache,
+    transactions: getAllTransactions(),
     debtors: debtorsCache,
-    debtorPayments: debtorPaymentsCache,
+    debtorPayments: getAllDebtorPayments(),
     stockItems: stockItemsCache,
+    invoicesQuotes: getAllInvoicesQuotes(),
   };
 
   const jsonString = JSON.stringify(fullBackup, null, 2);
@@ -805,7 +1604,10 @@ export function exportFullJsonBackup(): void {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.setAttribute('href', url);
-  link.setAttribute('download', `pocket_ledger_database_${new Date().toISOString().split('T')[0]}.json`);
+  link.setAttribute(
+    'download',
+    `pocket_ledger_database_${new Date().toISOString().split('T')[0]}.json`
+  );
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
@@ -816,137 +1618,19 @@ export function clearEntireDatabase(): void {
   debtorsCache = [];
   debtorPaymentsCache = [];
   stockItemsCache = [];
-  localStorage.removeItem(STORAGE_KEYS.TRANSACTIONS);
-  localStorage.removeItem(STORAGE_KEYS.DEBTORS);
-  localStorage.removeItem(STORAGE_KEYS.DEBTOR_PAYMENTS);
-  localStorage.removeItem(STORAGE_KEYS.STOCK_ITEMS);
-  notifySubscribers();
+  invoicesQuotesCache = [];
+  editRequestsCache = [];
+  const tid = currentTid();
+  localStorage.removeItem(tenantKey(tid, 'transactions'));
+  localStorage.removeItem(tenantKey(tid, 'debtors'));
+  localStorage.removeItem(tenantKey(tid, 'debtor_payments'));
+  localStorage.removeItem(tenantKey(tid, 'stock_items'));
+  localStorage.removeItem(tenantKey(tid, 'invoices_quotes'));
+  localStorage.removeItem(tenantKey(tid, 'edit_requests'));
+  notifySubscribers(false);
 }
 
-// -------------------------------------------------------------
-// REALISTIC MARKET DATA SEEDING (FOR TESTING 2GB RAM / 2000 RECORDS)
-// -------------------------------------------------------------
-
-export function seedMarketData(recordCount: number = 50): void {
-  initDatabase();
-
-  const sampleDebtorProfiles = [
-    { name: 'Mai Panashe (Hairdresser)', phone: '+263 77 234 5678' },
-    { name: 'Baba Tinashe (Kombi Driver)', phone: '+263 71 890 1234' },
-    { name: 'Amai Rudo (Vegetable Corner)', phone: '+263 77 456 7890' },
-    { name: 'Brother Farai (Phone Repairs)', phone: '+263 73 345 6789' },
-    { name: 'Tete Chipo (Clothing Stall)', phone: '+263 78 567 8901' },
-    { name: 'Gogo Nyasha', phone: '+263 77 112 2334' },
-    { name: 'Sekuru Mutasa', phone: '+263 71 998 8776' },
-    { name: 'Kudzi Mechanic', phone: '+263 77 654 3210' },
-  ];
-
-  const existingDebtors = sampleDebtorProfiles.map((d) => createDebtor(d.name, d.phone));
-
-  const saleItems = [
-    { desc: 'Tomatoes (Wooden basket)', amount: 200 },
-    { desc: 'Tomatoes (Small cup)', amount: 50 },
-    { desc: 'Cooking Oil 2L (Pure Drop)', amount: 450 },
-    { desc: 'Econet Airtime $1 USD', amount: 100 },
-    { desc: 'Econet Airtime $2 USD', amount: 200 },
-    { desc: 'NetOne Airtime $1 USD', amount: 100 },
-    { desc: 'Cabbage (Medium head)', amount: 100 },
-    { desc: 'Onions (1kg pocket)', amount: 150 },
-    { desc: 'Green Pepper (5 pack)', amount: 100 },
-    { desc: 'Eggs (Crate of 30)', amount: 450 },
-    { desc: 'Eggs (Half crate 15)', amount: 250 },
-    { desc: 'Mazoe Orange Crush 2L', amount: 350 },
-    { desc: 'Sugar 2kg (Gold Star)', amount: 260 },
-    { desc: 'Rice 2kg (Mahatma)', amount: 280 },
-    { desc: 'Flour 2kg (Gloria)', amount: 220 },
-    { desc: 'Bathing Soap (Geisha)', amount: 120 },
-    { desc: 'Washing Powder 500g', amount: 150 },
-    { desc: 'Matches (Box of 10)', amount: 100 },
-    { desc: 'Potatoes (Pocket 15kg)', amount: 900 },
-  ];
-
-  const expenseItems: Array<{ cat: ExpenseCategory; desc: string; amount: number }> = [
-    { cat: 'Stock/Restock', desc: 'Restock wholesale cooking oil & sugar', amount: 4500 },
-    { cat: 'Stock/Restock', desc: 'Restock fresh tomatoes & onions from farm truck', amount: 3200 },
-    { cat: 'Stock/Restock', desc: 'Airtime bulk pin cards from distributor', amount: 5000 },
-    { cat: 'Transport', desc: 'Kombi transport fare to Mbare wholesale', amount: 150 },
-    { cat: 'Transport', desc: 'Push-cart (Gonyeti) offloading fee', amount: 100 },
-    { cat: 'Rent/Stall fee', desc: 'City Council Daily Stall Ticket', amount: 200 },
-    { cat: 'Airtime/Data', desc: 'Personal WhatsApp bundle', amount: 100 },
-    { cat: 'Food', desc: 'Lunch (Sadza & Chicken stall)', amount: 150 },
-    { cat: 'Other', desc: 'Plastic packing bags (pack of 100)', amount: 120 },
-  ];
-
-  const now = Date.now();
-  const dayMs = 24 * 60 * 60 * 1000;
-  const newTransactions: Transaction[] = [];
-
-  for (let i = 0; i < recordCount; i++) {
-    // Spread evenly across the past 30 days
-    const dayOffset = Math.floor(Math.random() * 30);
-    const hourOffset = Math.floor(Math.random() * 12) + 7; // 7am to 7pm market hours
-    const minuteOffset = Math.floor(Math.random() * 60);
-    const txTime = now - dayOffset * dayMs + (hourOffset - 12) * 3600000 + minuteOffset * 60000;
-
-    const isExpense = Math.random() < 0.22; // 22% expenses, 78% sales
-
-    if (isExpense) {
-      const exp = expenseItems[Math.floor(Math.random() * expenseItems.length)];
-      newTransactions.push({
-        id: `seed_exp_${i}_${Date.now()}`,
-        type: 'expense',
-        amountUsd: exp.amount + Math.floor(Math.random() * 5) * 10,
-        description: exp.desc,
-        category: exp.cat,
-        paymentMethod: 'cash',
-        debtorId: null,
-        createdAt: txTime,
-        notes: null,
-      });
-    } else {
-      const sale = saleItems[Math.floor(Math.random() * saleItems.length)];
-      const randPay = Math.random();
-      let payMethod: 'cash' | 'ecocash' | 'credit' = 'cash';
-      let debtorId: string | null = null;
-
-      if (randPay > 0.85) {
-        payMethod = 'credit';
-        debtorId = existingDebtors[Math.floor(Math.random() * existingDebtors.length)].id;
-      } else if (randPay > 0.65) {
-        payMethod = 'ecocash';
-      }
-
-      newTransactions.push({
-        id: `seed_sale_${i}_${Date.now()}`,
-        type: 'sale',
-        amountUsd: sale.amount,
-        description: sale.desc,
-        category: null,
-        paymentMethod: payMethod,
-        debtorId: debtorId,
-        createdAt: txTime,
-        notes: payMethod === 'credit' ? 'Promised to pay Friday' : null,
-      });
-    }
-  }
-
-  // Also seed some debtor repayments
-  existingDebtors.forEach((d) => {
-    const paymentCount = Math.floor(Math.random() * 3) + 1;
-    for (let j = 0; j < paymentCount; j++) {
-      const payTime = now - Math.floor(Math.random() * 15) * dayMs;
-      debtorPaymentsCache.push({
-        id: `seed_pay_${d.id}_${j}`,
-        debtorId: d.id,
-        amountUsd: (Math.floor(Math.random() * 4) + 1) * 100, // $1 to $4
-        createdAt: payTime,
-        notes: 'Partial cash payment at stall',
-      });
-    }
-  });
-
-  transactionsCache = [...newTransactions, ...transactionsCache];
-  persistTransactions();
-  persistDebtorPayments();
-  notifySubscribers();
+// Keep backwards-compatible empty export if anything references it (production never auto-seeds)
+export function seedMarketData(): void {
+  // Production rule: No fake sample data seeding
 }

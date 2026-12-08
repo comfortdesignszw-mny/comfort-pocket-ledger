@@ -1,28 +1,31 @@
 /**
  * @license
  * SPDX-License-Identifier: Apache-2.0
- * 
+ *
  * Main Application Shell for Comfort Pocket Ledger
- * An offline-first mobile bookkeeping app for informal-sector vendors in Zimbabwe.
+ * Multi-tenant, RBAC-enforced, offline-first mobile bookkeeping & D1 cloud-sync POS.
  */
 
 import React, { useState, useEffect, useSyncExternalStore } from 'react';
 import {
-  BookOpen,
   Home,
   Users,
   BarChart3,
   Package,
   Settings as SettingsIcon,
   Plus,
-  Minus,
   Lock,
+  Wifi,
   WifiOff,
   Maximize2,
   Smartphone,
   CheckCircle2,
+  RefreshCw,
+  FileText,
+  LogOut,
+  KeyRound,
 } from 'lucide-react';
-import {
+import type {
   Transaction,
   TransactionType,
   SupportedLanguage,
@@ -35,25 +38,36 @@ import {
   getAppSettings,
   updateAppSettings,
   getAllDebtors,
+  getActiveSession,
+  setActiveSession,
+  clearActiveSession,
 } from './db/storage';
+import { apiLogin, getAuthToken, clearAuthToken } from './db/api';
+import {
+  initSyncListeners,
+  syncWithServer,
+  subscribeToSyncState,
+  type SyncState,
+} from './db/sync';
 import { translations } from './i18n/translations';
+import { AuthView } from './views/AuthView';
 import { HomeView } from './views/HomeView';
 import { DebtorsView } from './views/DebtorsView';
 import { SummaryView } from './views/SummaryView';
 import { StockView } from './views/StockView';
+import { InvoicesView } from './views/InvoicesView';
 import { SettingsView } from './views/SettingsView';
 import { RecordTransactionModal } from './components/RecordTransactionModal';
 import { PinLockModal } from './components/PinLockModal';
 import { PwaInstallBanner } from './components/PwaInstallBanner';
 
-type ActiveTab = 'home' | 'debtors' | 'summary' | 'stock' | 'settings';
+type ActiveTab = 'home' | 'debtors' | 'summary' | 'stock' | 'invoices' | 'settings';
 
 export default function App() {
-  // Initialize local database on boot and handle PWA shortcuts
   useEffect(() => {
     initDatabase();
+    initSyncListeners();
 
-    // Check PWA launch shortcuts (e.g. /?action=sale or /?tab=debtors)
     const params = new URLSearchParams(window.location.search);
     const action = params.get('action');
     const tab = params.get('tab');
@@ -66,19 +80,23 @@ export default function App() {
       setIsRecordModalOpen(true);
     }
 
-    if (tab && ['home', 'debtors', 'summary', 'stock', 'settings'].includes(tab)) {
+    if (tab && ['home', 'debtors', 'summary', 'stock', 'invoices', 'settings'].includes(tab)) {
       setActiveTab(tab as ActiveTab);
+    }
+
+    if (getActiveSession() && getAuthToken()) {
+      void syncWithServer();
     }
   }, []);
 
   // Reactively subscribe to all database mutations
-  const dbVersion = useSyncExternalStore(
-    subscribeToDatabase,
-    getDatabaseVersion,
-    getDatabaseVersion
-  );
+  useSyncExternalStore(subscribeToDatabase, getDatabaseVersion, getDatabaseVersion);
 
   const settings = getAppSettings();
+  const activeSession = getActiveSession();
+  const activeUser = activeSession?.user || null;
+  const activeTenant = activeSession?.tenant || null;
+
   const [currentLanguage, setCurrentLanguage] = useState<SupportedLanguage>(settings.language || 'en');
   const [activeTab, setActiveTab] = useState<ActiveTab>('home');
   const [isRecordModalOpen, setIsRecordModalOpen] = useState<boolean>(false);
@@ -86,11 +104,29 @@ export default function App() {
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [selectedStockItem, setSelectedStockItem] = useState<StockItem | null>(null);
   const [settingsTargetSection, setSettingsTargetSection] = useState<string | null>(null);
-  
+
+  // Sync status subscription
+  const [syncState, setSyncState] = useState<SyncState>({
+    status: typeof navigator !== 'undefined' && navigator.onLine ? 'idle' : 'offline',
+    lastSyncedAt: null,
+    pendingCount: 0,
+    lastError: null,
+  });
+
+  useEffect(() => {
+    return subscribeToSyncState(setSyncState);
+  }, []);
+
+  // Quick inline PIN reconnect prompt when page refreshed while online (bearer token lives in memory only)
+  const [showSyncUnlockBar, setShowSyncUnlockBar] = useState(false);
+  const [quickPin, setQuickPin] = useState('');
+  const [quickPinErr, setQuickPinErr] = useState('');
+  const [isQuickConnecting, setIsQuickConnecting] = useState(false);
+
   // App frame view mode (Mobile Phone Frame vs Full Canvas)
   const [isPhoneFrame, setIsPhoneFrame] = useState<boolean>(true);
 
-  // PIN security lock state
+  // Optional Device PIN security lock state
   const [isLocked, setIsLocked] = useState<boolean>(Boolean(settings.isPinEnabled && settings.pinHash));
 
   // Quick toast message
@@ -115,6 +151,11 @@ export default function App() {
     editing?: Transaction | null,
     stockItem?: StockItem | null
   ) => {
+    // Enforce RBAC: Sales Reps have immutable transactions and cannot open edit mode
+    if (editing && activeUser?.role === 'sales_rep') {
+      showToast('Sales Rep transactions are immutable.');
+      return;
+    }
     setRecordModalType(type);
     setEditingTx(editing || null);
     setSelectedStockItem(stockItem || null);
@@ -123,15 +164,96 @@ export default function App() {
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
+    setTimeout(() => setToastMessage(null), 3200);
   };
+
+  const handleQuickReconnect = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTenant || !activeUser) return;
+    setQuickPinErr('');
+    if (!/^\d{4}$/.test(quickPin)) {
+      setQuickPinErr('Enter 4-digit PIN');
+      return;
+    }
+    setIsQuickConnecting(true);
+    try {
+      const res = await apiLogin({
+        workspaceIdentifier: activeTenant.workspaceCode,
+        username: activeUser.username,
+        pin: quickPin,
+      });
+      await setActiveSession(res.tenant, res.user, quickPin);
+      setQuickPin('');
+      setShowSyncUnlockBar(false);
+      await syncWithServer();
+      showToast('Cloud sync connected!');
+    } catch (err) {
+      setQuickPinErr(err instanceof Error ? err.message : 'Invalid PIN');
+    } finally {
+      setIsQuickConnecting(false);
+    }
+  };
+
+  const handleLogout = () => {
+    clearAuthToken();
+    clearActiveSession();
+    setActiveTab('home');
+    setShowSyncUnlockBar(false);
+  };
+
+  // GATE 1 & 2: Tenant Sign-In / Business Signup OR Mandatory First-Login PIN Change
+  if (!activeSession || !activeUser || !activeTenant || activeUser.mustChangePin) {
+    return (
+      <div className="min-h-screen bg-slate-900 text-slate-900 flex flex-col items-center justify-center sm:p-4 font-sans select-none antialiased">
+        <main
+          className={`w-full bg-slate-50 flex flex-col overflow-hidden transition-all relative ${
+            isPhoneFrame
+              ? 'max-w-md h-[100dvh] sm:h-[880px] sm:max-h-[92vh] sm:rounded-[36px] sm:border-8 sm:border-slate-800 shadow-2xl'
+              : 'max-w-3xl min-h-[100dvh] sm:rounded-3xl sm:border border-slate-700 shadow-2xl'
+          }`}
+        >
+          <div className="flex-1 overflow-y-auto p-4 sm:p-5">
+            <AuthView
+              t={t}
+              currentLanguage={currentLanguage}
+              onLanguageChange={handleLanguageChange}
+              mustChangePinUser={
+                activeSession && activeUser?.mustChangePin
+                  ? { tenant: activeTenant!, user: activeUser }
+                  : null
+              }
+              onAuthenticated={() => {
+                setActiveTab('home');
+                showToast('Signed in to workspace!');
+              }}
+            />
+          </div>
+        </main>
+      </div>
+    );
+  }
 
   // Active debtors count for bottom badge
   const activeDebtorsCount = getAllDebtors().filter((d) => d.balanceCents > 0).length;
+  const hasCloudToken = Boolean(getAuthToken());
+
+  const roleShortLabel =
+    activeUser.role === 'admin'
+      ? 'ADMIN'
+      : activeUser.role === 'supervisor'
+      ? 'SUPERVISOR'
+      : 'SALES REP';
+
+  const rolePillStyle =
+    activeUser.role === 'admin'
+      ? 'bg-amber-400 text-amber-950'
+      : activeUser.role === 'supervisor'
+      ? 'bg-emerald-300 text-emerald-950'
+      : 'bg-indigo-200 text-indigo-950';
 
   return (
     <div className="min-h-screen bg-slate-900 text-slate-900 flex flex-col items-center justify-center sm:p-4 font-sans select-none antialiased">
-      {/* PIN Lock Security Gate if locked */}
+      {/* PIN Lock Security Gate if device screen lock enabled */}
       {isLocked && settings.pinHash && (
         <PinLockModal
           storedPinHash={settings.pinHash}
@@ -143,8 +265,13 @@ export default function App() {
       {/* Top Desktop Helper Bar */}
       <header className="w-full max-w-md hidden sm:flex items-center justify-between py-2 px-3 text-slate-400 text-xs mb-2">
         <div className="flex items-center gap-1.5 font-medium">
-          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-          <span className="text-slate-300 font-bold">{settings.businessName || "Tendai's Stall"}</span>
+          <span
+            className={`w-2 h-2 rounded-full ${
+              syncState.status === 'offline' ? 'bg-amber-400' : 'bg-emerald-400'
+            }`}
+          />
+          <span className="text-slate-200 font-bold">{activeTenant.businessName}</span>
+          <span className="text-[10px] font-mono text-slate-400">({activeTenant.workspaceCode})</span>
         </div>
 
         <div className="flex items-center gap-2">
@@ -181,36 +308,87 @@ export default function App() {
         }`}
         id="app-main-viewport"
       >
-        {/* Top App Bar Header - Vibrant Palette Theme */}
-        <header className="bg-indigo-600 text-white px-4 sm:px-5 pt-3.5 pb-3 sm:py-4 shadow-md shrink-0 sticky top-0 z-30 flex items-center justify-between border-b border-indigo-700">
+        {/* Top App Bar Header */}
+        <header className="bg-indigo-600 text-white px-3.5 sm:px-5 pt-3.5 pb-3 shadow-md shrink-0 sticky top-0 z-30 flex items-center justify-between border-b border-indigo-700 gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-2xl bg-indigo-500/80 border border-indigo-300/40 text-white flex items-center justify-center font-black text-sm shrink-0 shadow-xs">
-              <BookOpen className="w-5 h-5" />
-            </div>
+            <img
+              src="/icon-192.png"
+              alt="PocketLedger"
+              className="w-9 h-9 rounded-2xl border border-indigo-300/40 shrink-0 shadow-xs object-cover bg-white"
+            />
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h1 className="text-base sm:text-lg font-black tracking-tight truncate leading-none uppercase">
-                  {settings.businessName || t.appName}
+              <div className="flex items-center gap-1.5">
+                <h1 className="text-sm sm:text-base font-black tracking-tight truncate leading-none uppercase">
+                  {activeTenant.businessName || t.appName}
                 </h1>
+                <span className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase shrink-0 ${rolePillStyle}`}>
+                  {roleShortLabel}
+                </span>
               </div>
               <p className="text-[11px] text-indigo-100 font-medium truncate mt-0.5">
-                {[
-                  settings.ownerName,
-                  settings.address,
-                  settings.city || 'Harare',
-                ]
-                  .filter(Boolean)
-                  .join(' • ') || 'Offline Pocket Ledger'}
+                {activeUser.displayName} • {activeTenant.workspaceCode}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            {/* Offline Badge */}
-            <div className="flex items-center gap-1.5 bg-indigo-800 text-white px-2.5 py-1 rounded-full text-[10px] sm:text-xs font-bold border border-indigo-700/60 shadow-xs">
-              <span className="w-2 h-2 bg-emerald-400 rounded-full animate-pulse"></span>
-              <span className="hidden xs:inline">OFFLINE</span>
-            </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Sync / Offline Pill */}
+            <button
+              type="button"
+              id="header-sync-btn"
+              onClick={() => {
+                if (syncState.status === 'offline') {
+                  showToast('Offline mode — transactions save locally & auto-sync when online.');
+                } else if (!hasCloudToken) {
+                  setShowSyncUnlockBar((v) => !v);
+                } else {
+                  void syncWithServer().then((ok) => {
+                    if (ok) showToast('Synced with D1 cloud server!');
+                  });
+                }
+              }}
+              className="flex items-center gap-1 bg-indigo-800 hover:bg-indigo-900 text-white px-2 py-1 rounded-full text-[10px] font-bold border border-indigo-700/60 shadow-xs"
+              title="Cloud Sync Status"
+            >
+              {syncState.status === 'offline' ? (
+                <>
+                  <WifiOff className="w-3 h-3 text-amber-300" />
+                  <span className="hidden xs:inline">OFFLINE</span>
+                </>
+              ) : syncState.status === 'syncing' ? (
+                <>
+                  <RefreshCw className="w-3 h-3 animate-spin text-emerald-300" />
+                  <span className="hidden xs:inline">SYNCING</span>
+                </>
+              ) : !hasCloudToken ? (
+                <>
+                  <KeyRound className="w-3 h-3 text-amber-300" />
+                  <span className="hidden xs:inline">SYNC PIN</span>
+                </>
+              ) : (
+                <>
+                  <Wifi className="w-3 h-3 text-emerald-300" />
+                  <span className="hidden xs:inline">
+                    {syncState.pendingCount > 0 ? `SYNC (${syncState.pendingCount})` : 'SYNCED'}
+                  </span>
+                </>
+              )}
+            </button>
+
+            {/* Invoices Shortcut Button */}
+            <button
+              type="button"
+              id="header-invoices-btn"
+              onClick={() => setActiveTab(activeTab === 'invoices' ? 'home' : 'invoices')}
+              className={`p-1.5 rounded-xl border transition-colors ${
+                activeTab === 'invoices'
+                  ? 'bg-white text-indigo-700 border-white'
+                  : 'bg-indigo-700 hover:bg-indigo-800 text-indigo-100 border-indigo-500'
+              }`}
+              title={t.invoicesAndQuotes}
+            >
+              <FileText className="w-4 h-4" />
+            </button>
 
             {/* Language Switcher Badge */}
             <button
@@ -221,33 +399,66 @@ export default function App() {
                   currentLanguage === 'en' ? 'sn' : currentLanguage === 'sn' ? 'nd' : 'en';
                 handleLanguageChange(nextLang);
               }}
-              className="px-2 py-1 bg-indigo-700 hover:bg-indigo-800 active:bg-indigo-900 text-indigo-100 rounded-xl text-[11px] font-black border border-indigo-500 uppercase transition-colors"
+              className="px-2 py-1 bg-indigo-700 hover:bg-indigo-800 text-indigo-100 rounded-xl text-[11px] font-black border border-indigo-500 uppercase transition-colors"
               title="Toggle Language"
             >
               {currentLanguage}
             </button>
 
-            {/* Instant Lock if enabled */}
-            {settings.isPinEnabled && settings.pinHash && (
-              <button
-                type="button"
-                id="header-lock-btn"
-                onClick={() => setIsLocked(true)}
-                className="p-1.5 text-indigo-100 hover:text-white active:bg-indigo-700 rounded-xl transition-colors"
-                title="Lock Ledger"
-              >
-                <Lock className="w-4 h-4" />
-              </button>
-            )}
+            {/* Switch User / Sign Out */}
+            <button
+              type="button"
+              id="header-logout-btn"
+              onClick={handleLogout}
+              className="p-1.5 text-indigo-100 hover:text-white hover:bg-indigo-700 rounded-xl transition-colors"
+              title={t.logoutSwitchUser}
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
           </div>
         </header>
+
+        {/* Inline Cloud Sync PIN Unlock Bar (only when online after browser refresh without memory token) */}
+        {showSyncUnlockBar && !hasCloudToken && syncState.status !== 'offline' && (
+          <form
+            onSubmit={handleQuickReconnect}
+            className="bg-amber-50 border-b border-amber-200 px-3.5 py-2 flex items-center gap-2 z-20"
+          >
+            <KeyRound className="w-4 h-4 text-amber-700 shrink-0" />
+            <input
+              type="password"
+              inputMode="numeric"
+              maxLength={4}
+              value={quickPin}
+              onChange={(e) => setQuickPin(e.target.value.replace(/\D/g, ''))}
+              placeholder="4-digit PIN"
+              className="w-24 px-2.5 py-1 bg-white border border-amber-300 rounded-lg text-xs font-mono font-bold text-center text-slate-900"
+              autoFocus
+            />
+            <button
+              type="submit"
+              disabled={isQuickConnecting}
+              className="px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold"
+            >
+              {isQuickConnecting ? '...' : 'Sync'}
+            </button>
+            {quickPinErr && <span className="text-[10px] font-bold text-rose-700 truncate">{quickPinErr}</span>}
+            <button
+              type="button"
+              onClick={() => setShowSyncUnlockBar(false)}
+              className="ml-auto text-xs font-bold text-slate-500 px-1"
+            >
+              ✕
+            </button>
+          </form>
+        )}
 
         {/* PWA 1-Tap Mobile Install Banner */}
         <PwaInstallBanner />
 
         {/* Global Toast Alert */}
         {toastMessage && (
-          <div className="absolute top-16 left-4 right-4 z-40 p-3 bg-emerald-600 text-white rounded-2xl text-xs font-bold flex items-center gap-2 shadow-xl animate-in fade-in duration-150">
+          <div className="absolute top-16 left-4 right-4 z-40 p-3 bg-emerald-600 text-white rounded-2xl text-xs font-bold flex items-center gap-2 shadow-xl">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>{toastMessage}</span>
           </div>
@@ -260,6 +471,7 @@ export default function App() {
               onOpenRecordModal={handleOpenRecordModal}
               onNavigateToDebtors={() => setActiveTab('debtors')}
               onNavigateToStock={() => setActiveTab('stock')}
+              onNavigateToInvoices={() => setActiveTab('invoices')}
               onNavigateToSettings={handleNavigateToSettings}
               t={t}
             />
@@ -276,17 +488,27 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'invoices' && (
+            <InvoicesView
+              t={t}
+              onBack={() => setActiveTab('home')}
+              onToast={showToast}
+            />
+          )}
+
           {activeTab === 'settings' && (
             <SettingsView
               t={t}
               currentLanguage={currentLanguage}
               onLanguageChange={handleLanguageChange}
               targetSection={settingsTargetSection}
+              onToast={showToast}
+              onLogout={handleLogout}
             />
           )}
         </div>
 
-        {/* BOTTOM NAVIGATION BAR - Vibrant Palette */}
+        {/* BOTTOM NAVIGATION BAR */}
         <nav
           className="bg-white border-t border-slate-200 px-2 py-2 shrink-0 flex justify-around items-center z-30 shadow-lg"
           id="bottom-navigation-bar"

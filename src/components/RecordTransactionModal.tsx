@@ -49,8 +49,10 @@ import {
   createDebtor,
   findStockItemByBarcode,
   decrementStockForItems,
-  decrementStockQuantity,
+  getActiveUser,
 } from '../db/storage';
+import { apiSubmitEditRequest } from '../db/api';
+import { syncWithServer } from '../db/sync';
 import { parseToCents, formatUsd } from '../utils/formatters';
 import { generateSaleReceiptPdf } from '../utils/receiptGenerator';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
@@ -65,7 +67,7 @@ interface RecordTransactionModalProps {
   initialStockItem?: StockItem | null;
   editingTransaction?: Transaction | null;
   t: Translations;
-  onSuccess?: (tx: Transaction) => void;
+  onSuccess?: (tx: Transaction, customMessage?: string) => void;
 }
 
 interface QuickItem {
@@ -112,13 +114,19 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
   t,
   onSuccess,
 }) => {
+  const activeUser = getActiveUser();
+  const isSupervisorEditing = Boolean(editingTransaction && activeUser?.role === 'supervisor');
+  const isSalesRepEditing = Boolean(editingTransaction && activeUser?.role === 'sales_rep');
+
   const [type, setType] = useState<TransactionType>(editingTransaction ? editingTransaction.type : initialType);
   const [amountStr, setAmountStr] = useState<string>(
     editingTransaction ? (editingTransaction.amountUsd / 100).toFixed(2) : ''
   );
   const [description, setDescription] = useState<string>(editingTransaction?.description || '');
   const [selectedExpenseItemIds, setSelectedExpenseItemIds] = useState<string[]>([]);
-  const [downloadPdfOnSave, setDownloadPdfOnSave] = useState<boolean>(type === 'sale');
+  const [downloadPdfOnSave, setDownloadPdfOnSave] = useState<boolean>(true);
+  const [editReason, setEditReason] = useState<string>('');
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(editingTransaction?.paymentMethod || 'cash');
   const [category, setCategory] = useState<ExpenseCategory>(
     (editingTransaction?.category as ExpenseCategory) || 'Stock/Restock'
@@ -401,8 +409,13 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
     }
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     setErrorMessage('');
+    if (isSalesRepEditing) {
+      setErrorMessage('Sales Rep records are immutable once saved.');
+      return;
+    }
+
     const amountCents = parseToCents(amountStr);
 
     if (amountCents <= 0) {
@@ -415,25 +428,68 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
       return;
     }
 
-    // Save transaction
+    // Supervisor editing an existing transaction must submit an Edit Request for Admin approval
+    if (isSupervisorEditing && editingTransaction) {
+      if (!editReason.trim()) {
+        setErrorMessage('Please explain why this transaction needs editing (required for Admin approval).');
+        return;
+      }
+      setIsSubmitting(true);
+      try {
+        await apiSubmitEditRequest({
+          transactionId: editingTransaction.id,
+          reason: editReason.trim(),
+          proposedAmountUsd: amountCents,
+          proposedDescription: description.trim() || editingTransaction.description || 'Sale',
+          proposedPaymentMethod: type === 'expense' ? 'cash' : paymentMethod,
+          proposedNotes: notes.trim() || null,
+          proposedItems: type === 'sale' && lineItems.length > 0 ? lineItems : undefined,
+        });
+        playSuccessChime();
+        void syncWithServer();
+        onSuccess?.(editingTransaction, 'Edit request submitted for Admin Approval!');
+        onClose();
+      } catch (err) {
+        setErrorMessage(
+          err instanceof Error ? err.message : 'Failed to submit edit request. Connect to network and retry.'
+        );
+      } finally {
+        setIsSubmitting(false);
+      }
+      return;
+    }
+
+    // Save transaction (New entry or Admin direct edit)
     const saved = saveTransaction({
       id: editingTransaction ? editingTransaction.id : undefined,
       type,
       amountUsd: amountCents,
-      description: description.trim() || (type === 'sale' ? (lineItems.length > 0 ? lineItems.map((i) => i.name).join(', ') : 'Sale') : category),
+      description:
+        description.trim() ||
+        (type === 'sale'
+          ? lineItems.length > 0
+            ? lineItems.map((i) => i.name).join(', ')
+            : 'Sale'
+          : category),
       category: type === 'expense' ? category : null,
       paymentMethod: type === 'expense' ? 'cash' : paymentMethod,
       debtorId: type === 'sale' && paymentMethod === 'credit' ? selectedDebtorId : null,
-      stockItemId: type === 'sale' && lineItems.length === 1 && lineItems[0].stockItemId ? lineItems[0].stockItemId : null,
-      quantitySold: type === 'sale' && lineItems.length > 0 ? lineItems.reduce((acc, i) => acc + i.quantity, 0) : null,
+      stockItemId:
+        type === 'sale' && lineItems.length === 1 && lineItems[0].stockItemId
+          ? lineItems[0].stockItemId
+          : null,
+      quantitySold:
+        type === 'sale' && lineItems.length > 0
+          ? lineItems.reduce((acc, i) => acc + i.quantity, 0)
+          : null,
       unitPriceUsd: type === 'sale' && lineItems.length === 1 ? lineItems[0].unitPriceUsd : null,
       items: type === 'sale' && lineItems.length > 0 ? lineItems : undefined,
       notes: notes.trim() || null,
       createdAt: editingTransaction ? editingTransaction.createdAt : Date.now(),
     });
 
-    // Auto decrement inventory for all stock items sold in this transaction
-    if (type === 'sale') {
+    // Auto decrement inventory for new sales
+    if (type === 'sale' && !editingTransaction) {
       if (lineItems.length > 0) {
         decrementStockForItems(lineItems);
       }
@@ -441,8 +497,11 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
 
     playSuccessChime();
 
-    // Auto generate itemized PDF receipt if requested
-    if (type === 'sale' && downloadPdfOnSave) {
+    // Auto generate and download itemized PDF receipt on all successful sales
+    if (type === 'sale' && !editingTransaction && downloadPdfOnSave) {
+      const debtor = selectedDebtorId ? debtorsList.find((d) => d.id === selectedDebtorId) : null;
+      generateSaleReceiptPdf(saved, undefined, debtor);
+    } else if (type === 'sale' && editingTransaction && downloadPdfOnSave) {
       const debtor = selectedDebtorId ? debtorsList.find((d) => d.id === selectedDebtorId) : null;
       generateSaleReceiptPdf(saved, undefined, debtor);
     }
@@ -1272,8 +1331,24 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
             />
           </div>
 
+          {/* Supervisor Edit Approval Reason Box */}
+          {isSupervisorEditing && (
+            <div className="p-3 bg-amber-50 border-2 border-amber-300 rounded-2xl space-y-1.5">
+              <label className="text-xs font-black text-amber-950 block">
+                Edit Reason (Requires Admin Approval) *
+              </label>
+              <input
+                type="text"
+                value={editReason}
+                onChange={(e) => setEditReason(e.target.value)}
+                placeholder="e.g. Wrong quantity entered by cashier"
+                className="w-full px-3 py-2 bg-white border border-amber-300 rounded-xl text-xs text-slate-900"
+              />
+            </div>
+          )}
+
           {/* PDF Receipt Option for Sales */}
-          {type === 'sale' && (
+          {type === 'sale' && !isSupervisorEditing && (
             <label
               htmlFor="download-pdf-on-save-checkbox"
               className="flex items-center gap-2 p-2.5 bg-indigo-50 border border-indigo-200 rounded-xl cursor-pointer select-none hover:bg-indigo-100/70 transition-colors"
@@ -1309,15 +1384,20 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
           <button
             type="button"
             id="save-transaction-btn"
+            disabled={isSubmitting}
             onClick={handleSave}
-            className={`flex-2 py-3.5 px-4 rounded-2xl font-black text-white text-sm shadow-md flex items-center justify-center gap-2 active:scale-98 transition-transform uppercase tracking-wider ${
-              type === 'sale'
+            className={`flex-2 py-3.5 px-4 rounded-2xl font-black text-white text-sm shadow-md flex items-center justify-center gap-2 active:scale-98 transition-transform uppercase tracking-wider disabled:opacity-60 ${
+              isSupervisorEditing
+                ? 'bg-amber-600 hover:bg-amber-700 border-b-4 border-amber-800'
+                : type === 'sale'
                 ? 'bg-emerald-500 hover:bg-emerald-600 active:bg-emerald-700 border-b-4 border-emerald-700'
                 : 'bg-rose-500 hover:bg-rose-600 active:bg-rose-700 border-b-4 border-rose-700'
             }`}
           >
             <Check className="w-5 h-5 stroke-[3]" />
-            {t.save} {type === 'sale' ? 'Sale' : 'Expense'}
+            {isSupervisorEditing
+              ? 'Submit Edit for Approval'
+              : `${t.save} ${type === 'sale' ? 'Sale' : 'Expense'}`}
           </button>
         </div>
       </div>

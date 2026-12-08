@@ -31,6 +31,7 @@ import {
   deleteDebtorPayment,
   deleteDebtor,
   getAppSettings,
+  getActiveUser,
 } from '../db/storage';
 import { formatUsd, formatDate, formatTime, parseToCents } from '../utils/formatters';
 import { generateSaleReceiptPdf } from '../utils/receiptGenerator';
@@ -63,6 +64,8 @@ export const DebtorDetailModal: React.FC<DebtorDetailModalProps> = ({
 
   const history = getDebtorHistory(debtor.id);
   const settings = getAppSettings();
+  const activeUser = getActiveUser();
+  const isAdmin = activeUser?.role === 'admin';
 
   const handleSavePayment = () => {
     setErrorMessage('');
@@ -80,10 +83,9 @@ export const DebtorDetailModal: React.FC<DebtorDetailModalProps> = ({
   };
 
   const handleDeletePayment = (paymentId: string) => {
-    if (window.confirm('Delete this payment record?')) {
-      deleteDebtorPayment(paymentId);
-      if (onRefresh) onRefresh();
-    }
+    if (!isAdmin) return;
+    deleteDebtorPayment(paymentId);
+    if (onRefresh) onRefresh();
   };
 
   const handleDeleteEntireDebtor = () => {
@@ -369,7 +371,7 @@ export const DebtorDetailModal: React.FC<DebtorDetailModalProps> = ({
                         </button>
                       )}
 
-                      {item.type === 'payment' && (
+                      {item.type === 'payment' && isAdmin && (
                         <button
                           type="button"
                           onClick={() => handleDeletePayment(item.id)}
@@ -386,43 +388,45 @@ export const DebtorDetailModal: React.FC<DebtorDetailModalProps> = ({
             )}
           </div>
 
-          {/* Delete Debtor Safety Section */}
-          <div className="pt-4 border-t border-slate-200">
-            {confirmDeleteDebtor ? (
-              <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl space-y-2 text-xs">
-                <p className="text-rose-900 font-semibold">
-                  Delete {debtor.name} from customer list? Their past sales records will be preserved in your general ledger.
-                </p>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeleteDebtor(false)}
-                    className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-700 font-bold"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    id="confirm-delete-debtor-btn"
-                    onClick={handleDeleteEntireDebtor}
-                    className="px-3 py-1.5 bg-rose-600 text-white rounded-lg font-bold hover:bg-rose-700"
-                  >
-                    Yes, Delete Customer
-                  </button>
+          {/* Delete Debtor Safety Section (Admin Only) */}
+          {isAdmin && (
+            <div className="pt-4 border-t border-slate-200">
+              {confirmDeleteDebtor ? (
+                <div className="p-3 bg-rose-50 border border-rose-300 rounded-xl space-y-2 text-xs">
+                  <p className="text-rose-900 font-semibold">
+                    Delete {debtor.name} from customer list? Their past sales records will be preserved in your general ledger.
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteDebtor(false)}
+                      className="px-3 py-1.5 bg-white border border-slate-300 rounded-lg text-slate-700 font-bold"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      id="confirm-delete-debtor-btn"
+                      onClick={handleDeleteEntireDebtor}
+                      className="px-3 py-1.5 bg-rose-600 text-white rounded-lg font-bold hover:bg-rose-700"
+                    >
+                      Yes, Delete Customer
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <button
-                type="button"
-                id="delete-debtor-prompt-btn"
-                onClick={() => setConfirmDeleteDebtor(true)}
-                className="text-xs text-rose-600 hover:text-rose-800 flex items-center gap-1 font-medium"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                Remove this customer profile
-              </button>
-            )}
-          </div>
+              ) : (
+                <button
+                  type="button"
+                  id="delete-debtor-prompt-btn"
+                  onClick={() => setConfirmDeleteDebtor(true)}
+                  className="text-xs text-rose-600 hover:text-rose-800 flex items-center gap-1 font-medium"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Remove this customer profile
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Footer */}
