@@ -22,7 +22,13 @@ import {
   Mail,
 } from 'lucide-react';
 import type { SupportedLanguage, Tenant, StaffUser } from '../types';
-import { apiLogin, apiSignupTenant, apiChangePin, clearAuthToken } from '../db/api';
+import {
+  apiLogin,
+  apiLogout,
+  apiSignupTenant,
+  apiChangePin,
+  isNetworkOrGatewayError,
+} from '../db/api';
 import {
   getLastWorkspaceHint,
   setActiveSession,
@@ -98,8 +104,8 @@ export const AuthView: React.FC<AuthViewProps> = ({
       }
       onAuthenticated();
     } catch (err) {
-      // If network/offline failure, try offline credential cache
-      if (!navigator.onLine) {
+      // If network/offline/gateway failure, try offline credential cache
+      if (!navigator.onLine || isNetworkOrGatewayError(err)) {
         const offlineMatch = await verifyOfflineLogin(workspaceIdentifier, username, pin);
         if (offlineMatch) {
           await setActiveSession(offlineMatch.tenant, offlineMatch.user);
@@ -192,7 +198,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   };
 
   const handleSignOutPending = () => {
-    clearAuthToken();
+    void apiLogout();
     clearActiveSession();
   };
 

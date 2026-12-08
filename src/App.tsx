@@ -50,11 +50,18 @@ import {
   isNotificationSoundEnabled,
   claimNewlyArrivedUnreadNotifications,
 } from './db/storage';
-import { apiLogin, apiGetNotifications, getAuthToken, clearAuthToken } from './db/api';
+import {
+  apiLogin,
+  apiLogout,
+  apiGetNotifications,
+  tryRestoreSession,
+  getAuthToken,
+} from './db/api';
 import {
   initSyncListeners,
   syncWithServer,
   subscribeToSyncState,
+  getSyncState,
   type SyncState,
 } from './db/sync';
 import { initAudioUnlockListener, playNotificationAlert } from './utils/audio';
@@ -96,8 +103,8 @@ export default function App() {
       setActiveTab(tab as ActiveTab);
     }
 
-    if (getActiveSession() && getAuthToken()) {
-      void syncWithServer();
+    if (getActiveSession()) {
+      void syncWithServer({ force: true });
     }
   }, []);
 
@@ -122,19 +129,27 @@ export default function App() {
   const [selectedNotifForModal, setSelectedNotifForModal] = useState<WorkspaceNotification | null>(null);
   const [activeNotifBanner, setActiveNotifBanner] = useState<WorkspaceNotification | null>(null);
 
-  // Sync status subscription
+  // Sync status & reactive auth token subscription
+  const [hasCloudToken, setHasCloudToken] = useState<boolean>(() => Boolean(getAuthToken()));
   const [syncState, setSyncState] = useState<SyncState>({
     status: typeof navigator !== 'undefined' && navigator.onLine ? 'idle' : 'offline',
+    isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
     lastSyncedAt: null,
     pendingCount: 0,
     lastError: null,
   });
 
   useEffect(() => {
-    return subscribeToSyncState(setSyncState);
+    const unsubSync = subscribeToSyncState(setSyncState);
+    const onAuthChanged = () => setHasCloudToken(Boolean(getAuthToken()));
+    window.addEventListener('pocket-ledger:auth-changed', onAuthChanged);
+    return () => {
+      unsubSync();
+      window.removeEventListener('pocket-ledger:auth-changed', onAuthChanged);
+    };
   }, []);
 
-  // Quick inline PIN reconnect prompt when page refreshed while online (bearer token lives in memory only)
+  // Quick inline PIN reconnect prompt when page refreshed while online without cookie/memory token
   const [showSyncUnlockBar, setShowSyncUnlockBar] = useState(false);
   const [quickPin, setQuickPin] = useState('');
   const [quickPinErr, setQuickPinErr] = useState('');
@@ -221,7 +236,11 @@ export default function App() {
     window.addEventListener('pocket-ledger:notifications-updated', onSyncNotifsUpdated);
 
     const fetchNotifications = async () => {
-      if (!getAuthToken() || !navigator.onLine) return;
+      if (!getSyncState().isOnline && !navigator.onLine) return;
+      if (!getAuthToken()) {
+        const res = await tryRestoreSession();
+        if (!res.ok) return;
+      }
       try {
         const res = await apiGetNotifications();
         setWorkspaceNotificationsLocal(res.notifications);
@@ -311,7 +330,7 @@ export default function App() {
   };
 
   const handleLogout = () => {
-    clearAuthToken();
+    void apiLogout();
     clearActiveSession();
     setActiveTab('home');
     setShowSyncUnlockBar(false);
@@ -354,7 +373,6 @@ export default function App() {
 
   // Active debtors count for bottom badge
   const activeDebtorsCount = getAllDebtors().filter((d) => d.balanceCents > 0).length;
-  const hasCloudToken = Boolean(getAuthToken());
 
   const roleShortLabel =
     activeUser.role === 'admin'
@@ -455,24 +473,39 @@ export default function App() {
             <button
               type="button"
               id="header-sync-btn"
-              onClick={() => {
-                if (syncState.status === 'offline') {
-                  showToast('Offline mode — transactions save locally & auto-sync when online.');
-                } else if (!hasCloudToken) {
-                  setShowSyncUnlockBar((v) => !v);
+              onClick={async () => {
+                if (!hasCloudToken && syncState.isOnline) {
+                  const restored = await tryRestoreSession();
+                  if (restored.ok) {
+                    const ok = await syncWithServer({ force: true });
+                    if (ok) showToast('Session restored & synced with cloud!');
+                    return;
+                  }
+                  if (!restored.networkError) {
+                    setShowSyncUnlockBar((v) => !v);
+                    return;
+                  }
+                }
+                const ok = await syncWithServer({ force: true });
+                if (ok) {
+                  showToast('Connected & synced with cloud!');
                 } else {
-                  void syncWithServer().then((ok) => {
-                    if (ok) showToast('Synced with D1 cloud server!');
-                  });
+                  showToast(
+                    syncState.pendingCount > 0
+                      ? `Offline — ${syncState.pendingCount} item(s) saved locally & will auto-sync when online.`
+                      : 'Offline mode — transactions save locally & auto-sync when online.'
+                  );
                 }
               }}
               className="flex items-center gap-1 bg-indigo-800 hover:bg-indigo-900 text-white px-2 py-1 rounded-full text-[10px] font-bold border border-indigo-700/60 shadow-xs"
               title="Cloud Sync Status"
             >
-              {syncState.status === 'offline' ? (
+              {syncState.status === 'offline' || !syncState.isOnline ? (
                 <>
                   <WifiOff className="w-3 h-3 text-amber-300" />
-                  <span className="hidden xs:inline">OFFLINE</span>
+                  <span className="hidden xs:inline">
+                    {syncState.pendingCount > 0 ? `OFFLINE (${syncState.pendingCount})` : 'OFFLINE'}
+                  </span>
                 </>
               ) : syncState.status === 'syncing' ? (
                 <>
@@ -488,7 +521,7 @@ export default function App() {
                 <>
                   <Wifi className="w-3 h-3 text-emerald-300" />
                   <span className="hidden xs:inline">
-                    {syncState.pendingCount > 0 ? `SYNC (${syncState.pendingCount})` : 'SYNCED'}
+                    {syncState.pendingCount > 0 ? `SYNC (${syncState.pendingCount})` : 'ONLINE'}
                   </span>
                 </>
               )}
@@ -849,11 +882,19 @@ export default function App() {
             initialStockItem={selectedStockItem}
             editingTransaction={editingTx}
             t={t}
-            onSuccess={(saved) => {
+            onSuccess={(saved, customMessage) => {
+              if (customMessage) {
+                showToast(customMessage);
+                return;
+              }
+              const offlineSuffix =
+                !syncState.isOnline || syncState.status === 'offline'
+                  ? ' (saved offline — auto-syncs online)'
+                  : '';
               showToast(
-                saved.type === 'sale'
+                (saved.type === 'sale'
                   ? `Sale of $${(saved.amountUsd / 100).toFixed(2)} recorded!`
-                  : `Expense of $${(saved.amountUsd / 100).toFixed(2)} recorded!`
+                  : `Expense of $${(saved.amountUsd / 100).toFixed(2)} recorded!`) + offlineSuffix
               );
             }}
           />

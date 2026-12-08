@@ -43,7 +43,7 @@ import {
   restockStockItem,
   getActiveUser,
 } from '../db/storage';
-import { apiDeleteStockItem, getAuthToken } from '../db/api';
+import { apiDeleteStockItem } from '../db/api';
 import { formatUsd, formatDate, parseToCents } from '../utils/formatters';
 import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
 import { Translations } from '../i18n/translations';
@@ -255,9 +255,7 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
   const handleDelete = (id: string) => {
     if (!canManageStock) return;
     deleteStockItem(id);
-    if (getAuthToken() && navigator.onLine) {
-      void apiDeleteStockItem(id).catch(() => {});
-    }
+    void apiDeleteStockItem(id).catch(() => {});
     setConfirmDeleteId(null);
   };
 

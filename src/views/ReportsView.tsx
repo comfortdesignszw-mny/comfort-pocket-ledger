@@ -37,7 +37,7 @@ import {
   ReportIntervalType,
   ReportTypeFilter,
 } from '../db/storage';
-import { apiListUsers, getAuthToken } from '../db/api';
+import { apiListUsers } from '../db/api';
 import { generatePeriodReportPdf } from '../utils/reportGenerator';
 import { resolveCompanyBrand } from '../utils/pdfLetterhead';
 import { formatUsd } from '../utils/formatters';
@@ -84,15 +84,13 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ t, onBack }) => {
   const staffUsers = getStaffUsers();
 
   useEffect(() => {
-    if (getAuthToken() && navigator.onLine) {
-      apiListUsers()
-        .then((res) => {
-          if (res.users && res.users.length > 0) {
-            setStaffUsersLocal(res.users);
-          }
-        })
-        .catch(() => {});
-    }
+    apiListUsers()
+      .then((res) => {
+        if (res.users && res.users.length > 0) {
+          setStaffUsersLocal(res.users);
+        }
+      })
+      .catch(() => {});
   }, []);
 
   const handleSelectInterval = (next: ReportIntervalType) => {

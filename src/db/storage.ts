@@ -1295,14 +1295,20 @@ export function hydrateFromSyncPull(payload: {
   const pendingTx = transactionsCache.filter((t) => t.syncStatus === 'pending');
   const serverTxMap = new Map(payload.transactions.map((t) => [t.id, t]));
   pendingTx.forEach((p) => {
-    if (!serverTxMap.has(p.id)) serverTxMap.set(p.id, p);
+    const srv = serverTxMap.get(p.id);
+    if (!srv || (p.updatedAt || p.createdAt) >= (srv.updatedAt || srv.createdAt)) {
+      serverTxMap.set(p.id, p);
+    }
   });
   transactionsCache = Array.from(serverTxMap.values()).sort((a, b) => b.createdAt - a.createdAt);
 
   const pendingDebtors = debtorsCache.filter((d) => d.syncStatus === 'pending');
   const serverDebMap = new Map(payload.debtors.map((d) => [d.id, d]));
   pendingDebtors.forEach((p) => {
-    if (!serverDebMap.has(p.id)) serverDebMap.set(p.id, p);
+    const srv = serverDebMap.get(p.id);
+    if (!srv || (p.updatedAt || p.createdAt) >= (srv.updatedAt || srv.createdAt)) {
+      serverDebMap.set(p.id, p);
+    }
   });
   debtorsCache = Array.from(serverDebMap.values());
 
@@ -1316,14 +1322,20 @@ export function hydrateFromSyncPull(payload: {
   const pendingStock = stockItemsCache.filter((s) => s.syncStatus === 'pending');
   const serverStockMap = new Map(payload.stockItems.map((s) => [s.id, s]));
   pendingStock.forEach((p) => {
-    if (!serverStockMap.has(p.id)) serverStockMap.set(p.id, p);
+    const srv = serverStockMap.get(p.id);
+    if (!srv || (p.updatedAt || 0) >= (srv.updatedAt || 0)) {
+      serverStockMap.set(p.id, p);
+    }
   });
   stockItemsCache = Array.from(serverStockMap.values());
 
   const pendingInv = invoicesQuotesCache.filter((i) => i.syncStatus === 'pending');
   const serverInvMap = new Map(payload.invoicesQuotes.map((i) => [i.id, i]));
   pendingInv.forEach((p) => {
-    if (!serverInvMap.has(p.id)) serverInvMap.set(p.id, p);
+    const srv = serverInvMap.get(p.id);
+    if (!srv || (p.updatedAt || p.createdAt) >= (srv.updatedAt || srv.createdAt)) {
+      serverInvMap.set(p.id, p);
+    }
   });
   invoicesQuotesCache = Array.from(serverInvMap.values()).sort((a, b) => b.createdAt - a.createdAt);
 

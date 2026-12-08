@@ -80,6 +80,9 @@ import {
   apiRejectEditRequest,
   apiGetAuditLogs,
   apiLogin,
+  apiLogout,
+  tryRestoreSession,
+  isNetworkOrGatewayError,
   getAuthToken,
   clearAuthToken,
 } from '../db/api';
@@ -120,19 +123,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const { isInstallable, isInstalled, isIOS, promptInstall } = usePwaInstall();
   const [showIosGuide, setShowIosGuide] = useState(false);
 
-  // Sync status
+  // Sync status & reactive auth state
+  const [hasCloudToken, setHasCloudToken] = useState<boolean>(() => Boolean(getAuthToken()));
   const [syncState, setSyncState] = useState<SyncState>({
     status: navigator.onLine ? 'idle' : 'offline',
+    isOnline: navigator.onLine,
     lastSyncedAt: null,
     pendingCount: 0,
     lastError: null,
   });
 
   useEffect(() => {
-    return subscribeToSyncState(setSyncState);
+    const unsubSync = subscribeToSyncState(setSyncState);
+    const onAuthChanged = () => setHasCloudToken(Boolean(getAuthToken()));
+    window.addEventListener('pocket-ledger:auth-changed', onAuthChanged);
+    return () => {
+      unsubSync();
+      window.removeEventListener('pocket-ledger:auth-changed', onAuthChanged);
+    };
   }, []);
 
-  // Reconnect cloud sync (after page reload when in-memory token was cleared)
+  // Reconnect cloud sync (after page reload when in-memory token & cookie are missing)
   const [reconnectPin, setReconnectPin] = useState('');
   const [isReconnecting, setIsReconnecting] = useState(false);
   const [reconnectErr, setReconnectErr] = useState('');
@@ -157,6 +168,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [newStaffUsername, setNewStaffUsername] = useState('');
   const [newStaffRole, setNewStaffRole] = useState<UserRole>('sales_rep');
   const [newStaffPin, setNewStaffPin] = useState('');
+  const [adminConfirmPin, setAdminConfirmPin] = useState('');
+  const [showAdminPinForCreate, setShowAdminPinForCreate] = useState(false);
   const [staffError, setStaffError] = useState('');
   const [isCreatingStaff, setIsCreatingStaff] = useState(false);
   const [createdStaffCreds, setCreatedStaffCreds] = useState<{
@@ -223,16 +236,25 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   ]);
 
   useEffect(() => {
-    if (isSupervisorOrAdmin && getAuthToken() && navigator.onLine) {
+    if (!isSupervisorOrAdmin) return;
+    let cancelled = false;
+    (async () => {
+      if (!getAuthToken()) {
+        await tryRestoreSession();
+      }
+      if (cancelled || !getAuthToken()) return;
       apiListUsers()
         .then((res) => {
-          if (res.users && res.users.length > 0) {
+          if (!cancelled && res.users && res.users.length > 0) {
             setStaffUsersLocal(res.users);
           }
         })
         .catch(() => {});
-    }
-  }, [isSupervisorOrAdmin]);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isSupervisorOrAdmin, hasCloudToken, syncState.isOnline]);
 
   useEffect(() => {
     if (targetSection === 'backup-export' || targetSection === 'export-card') {
@@ -319,17 +341,29 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     try {
       updateVendor(businessName, activeUser?.displayName || '', address, city, phoneWhatsapp);
       updateAppSettings({ email: email.trim(), logoDataUrl });
-      if (getAuthToken() && navigator.onLine) {
-        const res = await apiUpdateTenant({
-          businessName: businessName.trim(),
-          address: address.trim(),
-          phoneWhatsapp: phoneWhatsapp.trim(),
-          email: email.trim(),
-          city: city.trim(),
-          logoDataUrl,
-        });
-        updateActiveTenantLocal(res.tenant);
-      } else if (activeTenant) {
+      if (!getAuthToken()) {
+        await tryRestoreSession();
+      }
+      let syncedRemote = false;
+      if (getAuthToken()) {
+        try {
+          const res = await apiUpdateTenant({
+            businessName: businessName.trim(),
+            address: address.trim(),
+            phoneWhatsapp: phoneWhatsapp.trim(),
+            email: email.trim(),
+            city: city.trim(),
+            logoDataUrl,
+          });
+          updateActiveTenantLocal(res.tenant);
+          syncedRemote = true;
+        } catch (netErr) {
+          if (!isNetworkOrGatewayError(netErr)) {
+            throw netErr;
+          }
+        }
+      }
+      if (!syncedRemote && activeTenant) {
         updateActiveTenantLocal({
           ...activeTenant,
           businessName: businessName.trim(),
@@ -341,7 +375,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         });
       }
       setIsSavedProfile(true);
-      notify('Organization profile & letterhead updated!');
+      notify(
+        syncedRemote
+          ? 'Organization profile & letterhead updated!'
+          : 'Organization profile saved locally — reconnect online to sync.'
+      );
       setTimeout(() => setIsSavedProfile(false), 3000);
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to update organization');
@@ -361,12 +399,39 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setStaffError('Initial temporary PIN must be 4 numeric digits.');
       return;
     }
-    if (!getAuthToken() || !navigator.onLine) {
-      setStaffError('Online cloud session required to create staff accounts.');
-      return;
-    }
+
     setIsCreatingStaff(true);
     try {
+      // 1. Automatically restore cloud session from HttpOnly cookie if memory token cleared on reload
+      if (!getAuthToken()) {
+        const restored = await tryRestoreSession();
+        if (restored.networkError) {
+          setStaffError('Cannot reach the server right now. Check your internet connection and tap Create Account again.');
+          return;
+        }
+        if (restored.ok && restored.data) {
+          await setActiveSession(restored.data.tenant, restored.data.user);
+        }
+      }
+
+      // 2. If cookie session was unavailable (e.g., offline sign-in or legacy browser session), authenticate inline with Admin PIN
+      if (!getAuthToken()) {
+        if (/^\d{4}$/.test(adminConfirmPin) && activeTenant && activeUser) {
+          const authRes = await apiLogin({
+            workspaceIdentifier: activeTenant.workspaceCode,
+            username: activeUser.username,
+            pin: adminConfirmPin,
+          });
+          await setActiveSession(authRes.tenant, authRes.user, adminConfirmPin);
+          setAdminConfirmPin('');
+          setShowAdminPinForCreate(false);
+        } else {
+          setShowAdminPinForCreate(true);
+          setStaffError('Enter your 4-digit Admin PIN below once to confirm and create this staff account.');
+          return;
+        }
+      }
+
       const res = await apiCreateUser({
         username: newStaffUsername.trim(),
         displayName: newStaffDisplayName.trim(),
@@ -383,10 +448,21 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setNewStaffDisplayName('');
       setNewStaffUsername('');
       setNewStaffPin('');
+      setAdminConfirmPin('');
+      setShowAdminPinForCreate(false);
       setShowAddStaff(false);
       notify(`Created ${res.user.role.replace('_', ' ')} account @${res.user.username}!`);
     } catch (err) {
-      setStaffError(err instanceof Error ? err.message : 'Failed to create staff user');
+      const status = (err as { status?: number })?.status;
+      if (status === 401) {
+        clearAuthToken();
+        setShowAdminPinForCreate(true);
+        setStaffError('Enter your 4-digit Admin PIN below to refresh your session and create this user.');
+      } else if (isNetworkOrGatewayError(err)) {
+        setStaffError('Network error reaching server. Verify you are connected online and try again.');
+      } else {
+        setStaffError(err instanceof Error ? err.message : 'Failed to create staff user');
+      }
     } finally {
       setIsCreatingStaff(false);
     }
@@ -499,9 +575,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setSecretPinErr('New PIN and confirmation do not match.');
       return;
     }
-    if (!getAuthToken() || !navigator.onLine) {
-      setSecretPinErr('Connect online and unlock sync session to update your account PIN.');
-      return;
+    if (!getAuthToken()) {
+      const restored = await tryRestoreSession();
+      if (!restored.ok && !getAuthToken()) {
+        setSecretPinErr('Unable to verify online session. Re-enter PIN in Sync Reconnect above.');
+        return;
+      }
     }
     setIsChangingSecretPin(true);
     try {
@@ -550,12 +629,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   };
 
   const handleLogout = () => {
-    clearAuthToken();
+    void apiLogout();
     clearActiveSession();
     onLogout?.();
   };
 
-  const needsCloudReconnect = Boolean(activeUser && navigator.onLine && !getAuthToken());
+  const needsCloudReconnect = Boolean(activeUser && syncState.isOnline && !hasCloudToken);
 
   const roleBadgeClass =
     userRole === 'admin'
@@ -887,7 +966,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              {getAuthToken() && navigator.onLine && (
+              {syncState.isOnline && (
                 <button
                   type="button"
                   onClick={() => {
@@ -896,7 +975,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                         if (res.users) setStaffUsersLocal(res.users);
                         notify(`Loaded ${res.users.length} workspace users.`);
                       })
-                      .catch(() => {});
+                      .catch((err) => {
+                        notify(err instanceof Error ? err.message : 'Could not refresh roster right now.');
+                      });
                   }}
                   className="p-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl"
                   title="Refresh Staff Roster"
@@ -908,7 +989,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               <button
                 type="button"
                 id="toggle-add-staff-btn"
-                onClick={() => setShowAddStaff((v) => !v)}
+                onClick={() => {
+                  const next = !showAddStaff;
+                  setShowAddStaff(next);
+                  setStaffError('');
+                  if (next && !getAuthToken()) {
+                    void tryRestoreSession();
+                  }
+                }}
                 className="py-2 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center gap-1"
               >
                 <UserPlus className="w-3.5 h-3.5" />
@@ -1003,6 +1091,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   />
                 </div>
               </div>
+
+              {showAdminPinForCreate && !hasCloudToken && (
+                <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-xl space-y-1.5">
+                  <label className="text-[11px] font-bold text-amber-950 block">
+                    Confirm Your Admin 4-Digit PIN (One-Time Online Unlock) *
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={4}
+                    id="staff-admin-confirm-pin-input"
+                    value={adminConfirmPin}
+                    onChange={(e) => setAdminConfirmPin(e.target.value.replace(/\D/g, ''))}
+                    placeholder="••••"
+                    className="w-32 px-3 py-1.5 bg-white border border-amber-300 rounded-lg text-xs font-mono font-black text-center tracking-widest text-slate-900"
+                  />
+                </div>
+              )}
 
               <div className="flex gap-2 pt-1">
                 <button

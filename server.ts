@@ -26,9 +26,15 @@ import {
   hashServerPin,
   verifyServerPin,
   issueBearerToken,
+  verifyBearerToken,
   requireAuth,
   requirePinUpdated,
   requireRole,
+  SESSION_COOKIE_NAME,
+  parseCookies,
+  isRequestHttps,
+  buildSessionCookieHeader,
+  isCookieCsrfSafe,
 } from './server/auth.ts';
 import type { AuthenticatedRequest, UserRole } from './server/auth.ts';
 
@@ -320,6 +326,7 @@ async function startServer() {
       }
 
       const token = issueBearerToken(userRow);
+      res.setHeader('Set-Cookie', buildSessionCookieHeader(token, isRequestHttps(req)));
       res.status(201).json({
         token,
         tenant: serializeTenant(tenantRow),
@@ -375,6 +382,7 @@ async function startServer() {
       }
 
       const token = issueBearerToken(userRow);
+      res.setHeader('Set-Cookie', buildSessionCookieHeader(token, isRequestHttps(req)));
       res.json({
         token,
         tenant: serializeTenant(tenantRow),
@@ -436,7 +444,9 @@ async function startServer() {
       });
 
       const updatedUser = await dbGet<UserRow>('SELECT * FROM users WHERE id = ?', [authUser.userId]);
-      res.json({ user: serializeUser(updatedUser!) });
+      const refreshedToken = issueBearerToken(updatedUser!);
+      res.setHeader('Set-Cookie', buildSessionCookieHeader(refreshedToken, isRequestHttps(req)));
+      res.json({ token: refreshedToken, user: serializeUser(updatedUser!) });
     } catch (err) {
       console.error('Change PIN error:', err);
       res.status(500).json({ error: 'Failed to update PIN' });
@@ -456,6 +466,62 @@ async function startServer() {
       tenant: serializeTenant(tenantRow),
       user: serializeUser(userRow),
     });
+  });
+
+  // 5. Silent Session Refresh via HttpOnly Cookie (restores in-memory Bearer token on reload / reconnect)
+  app.post('/api/auth/session-refresh', async (req, res) => {
+    try {
+      if (!isCookieCsrfSafe(req)) {
+        res.status(403).json({ error: 'Cross-origin request verification failed' });
+        return;
+      }
+      const authHeader = req.headers.authorization;
+      const cookies = parseCookies(req.headers.cookie);
+      const token =
+        (authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '') ||
+        cookies[SESSION_COOKIE_NAME] ||
+        '';
+      if (!token) {
+        res.status(401).json({ error: 'No active session cookie' });
+        return;
+      }
+      const decoded = verifyBearerToken(token);
+      if (!decoded) {
+        res.setHeader('Set-Cookie', buildSessionCookieHeader(null, isRequestHttps(req)));
+        res.status(401).json({ error: 'Session expired' });
+        return;
+      }
+      const tenantRow = await dbGet<TenantRow>('SELECT * FROM tenants WHERE id = ?', [decoded.tid]);
+      const userRow = await dbGet<UserRow>(
+        'SELECT * FROM users WHERE id = ? AND tenant_id = ?',
+        [decoded.uid, decoded.tid]
+      );
+      if (!tenantRow || !userRow || userRow.is_active !== 1) {
+        res.setHeader('Set-Cookie', buildSessionCookieHeader(null, isRequestHttps(req)));
+        res.status(401).json({ error: 'Account inactive or not found' });
+        return;
+      }
+      const refreshedToken = issueBearerToken(userRow);
+      res.setHeader('Set-Cookie', buildSessionCookieHeader(refreshedToken, isRequestHttps(req)));
+      res.json({
+        token: refreshedToken,
+        tenant: serializeTenant(tenantRow),
+        user: serializeUser(userRow),
+      });
+    } catch (err) {
+      console.error('Session refresh error:', err);
+      res.status(500).json({ error: 'Failed to refresh session' });
+    }
+  });
+
+  // 6. Logout (clears HttpOnly session cookie)
+  app.post('/api/auth/logout', (req, res) => {
+    if (!isCookieCsrfSafe(req)) {
+      res.status(403).json({ error: 'Cross-origin request verification failed' });
+      return;
+    }
+    res.setHeader('Set-Cookie', buildSessionCookieHeader(null, isRequestHttps(req)));
+    res.json({ ok: true });
   });
 
   // -------------------------------------------------------------

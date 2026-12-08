@@ -86,11 +86,62 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 const resolvedDbIdCache = new Map<string, string>();
 
-function json(data: unknown, status = 200): Response {
+const SESSION_COOKIE_NAME = 'cpl_session';
+
+function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...extraHeaders },
   });
+}
+
+function parseCookies(cookieHeader: string | null): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq).trim();
+    const val = part.slice(eq + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function isRequestHttps(request: Request): boolean {
+  const xfProto = (request.headers.get('x-forwarded-proto') || '').toLowerCase();
+  return request.url.startsWith('https://') || xfProto.includes('https');
+}
+
+function buildSessionCookieHeader(token: string | null, request: Request): string {
+  const secAttrs = isRequestHttps(request) ? '; Secure; SameSite=None; Partitioned' : '; SameSite=Lax';
+  if (!token) {
+    return `${SESSION_COOKIE_NAME}=; HttpOnly; Path=/api; Max-Age=0${secAttrs}`;
+  }
+  return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; Path=/api; Max-Age=604800${secAttrs}`;
+}
+
+function isCookieCsrfSafe(request: Request): boolean {
+  const origin = request.headers.get('origin');
+  const host = (request.headers.get('x-forwarded-host') || request.headers.get('host') || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  if (origin && host) {
+    try {
+      if (new URL(origin).host.toLowerCase() !== host) return false;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  const customHeader = request.headers.get('x-requested-with');
+  return Boolean(customHeader && customHeader.trim().length > 0);
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -528,10 +579,24 @@ export async function onRequest(context: PagesContext): Promise<Response> {
 
   async function authenticate(): Promise<{ user?: AuthUser; error?: Response }> {
     const authHeader = request.headers.get('Authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    let token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+    if (!token) {
+      const cookies = parseCookies(request.headers.get('Cookie'));
+      const cookieToken = cookies[SESSION_COOKIE_NAME];
+      if (cookieToken) {
+        const isReadMethod = method === 'GET' || method === 'HEAD';
+        if (!isReadMethod && !isCookieCsrfSafe(request)) {
+          return { error: json({ error: 'Cross-origin request verification failed' }, 403) };
+        }
+        token = cookieToken;
+      }
+    }
+
+    if (!token) {
       return { error: json({ error: 'Authentication required' }, 401) };
     }
-    const decoded = await verifyBearerToken(env, authHeader.slice(7).trim());
+    const decoded = await verifyBearerToken(env, token);
     if (!decoded) {
       return { error: json({ error: 'Invalid or expired session token' }, 401) };
     }
@@ -687,7 +752,11 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       if (!tenantRow || !userRow) return json({ error: 'Failed to retrieve workspace' }, 500);
 
       const token = await issueBearerToken(env, userRow);
-      return json({ token, tenant: serializeTenant(tenantRow), user: serializeUser(userRow) }, 201);
+      return json(
+        { token, tenant: serializeTenant(tenantRow), user: serializeUser(userRow) },
+        201,
+        { 'Set-Cookie': buildSessionCookieHeader(token, request) }
+      );
     }
 
     // 3. Login
@@ -723,7 +792,57 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       }
 
       const token = await issueBearerToken(env, userRow);
-      return json({ token, tenant: serializeTenant(tenantRow), user: serializeUser(userRow) });
+      return json(
+        { token, tenant: serializeTenant(tenantRow), user: serializeUser(userRow) },
+        200,
+        { 'Set-Cookie': buildSessionCookieHeader(token, request) }
+      );
+    }
+
+    // 3b. Silent Session Refresh via HttpOnly Cookie
+    if (method === 'POST' && path === '/api/auth/session-refresh') {
+      if (!isCookieCsrfSafe(request)) {
+        return json({ error: 'Cross-origin request verification failed' }, 403);
+      }
+      const authHeader = request.headers.get('Authorization');
+      const cookies = parseCookies(request.headers.get('Cookie'));
+      const rawToken =
+        (authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '') ||
+        cookies[SESSION_COOKIE_NAME] ||
+        '';
+      if (!rawToken) {
+        return json({ error: 'No active session cookie' }, 401);
+      }
+      const decoded = await verifyBearerToken(env, rawToken);
+      if (!decoded) {
+        return json({ error: 'Session expired' }, 401, {
+          'Set-Cookie': buildSessionCookieHeader(null, request),
+        });
+      }
+      const tenantRow = await db.get<TenantRow>('SELECT * FROM tenants WHERE id = ?', [decoded.tid]);
+      const userRow = await db.get<UserRow>(
+        'SELECT * FROM users WHERE id = ? AND tenant_id = ?',
+        [decoded.uid, decoded.tid]
+      );
+      if (!tenantRow || !userRow || userRow.is_active !== 1) {
+        return json({ error: 'Account inactive or not found' }, 401, {
+          'Set-Cookie': buildSessionCookieHeader(null, request),
+        });
+      }
+      const refreshedToken = await issueBearerToken(env, userRow);
+      return json(
+        { token: refreshedToken, tenant: serializeTenant(tenantRow), user: serializeUser(userRow) },
+        200,
+        { 'Set-Cookie': buildSessionCookieHeader(refreshedToken, request) }
+      );
+    }
+
+    // 3c. Logout (clears HttpOnly session cookie)
+    if (method === 'POST' && path === '/api/auth/logout') {
+      if (!isCookieCsrfSafe(request)) {
+        return json({ error: 'Cross-origin request verification failed' }, 403);
+      }
+      return json({ ok: true }, 200, { 'Set-Cookie': buildSessionCookieHeader(null, request) });
     }
 
     // Protected routes below
@@ -764,7 +883,12 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         details: 'User updated secret 4-digit PIN',
       });
       const updatedUser = await db.get<UserRow>('SELECT * FROM users WHERE id = ?', [authUser.userId]);
-      return json({ user: serializeUser(updatedUser!) });
+      const refreshedToken = await issueBearerToken(env, updatedUser!);
+      return json(
+        { token: refreshedToken, user: serializeUser(updatedUser!) },
+        200,
+        { 'Set-Cookie': buildSessionCookieHeader(refreshedToken, request) }
+      );
     }
 
     if (method === 'GET' && path === '/api/auth/me') {

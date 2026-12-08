@@ -36,7 +36,6 @@ import {
 import {
   apiMarkNotificationRead,
   apiMarkAllNotificationsRead,
-  getAuthToken,
 } from '../db/api';
 import { formatUsd, formatDate, formatTime } from '../utils/formatters';
 import { generateSaleReceiptPdf } from '../utils/receiptGenerator';
@@ -103,18 +102,14 @@ export const NotificationsPanelModal: React.FC<NotificationsPanelModalProps> = (
   const handleOpenDetail = (notif: WorkspaceNotification) => {
     if (!notif.isRead) {
       markNotificationReadLocal(notif.id);
-      if (getAuthToken() && navigator.onLine) {
-        void apiMarkNotificationRead(notif.id).catch(() => {});
-      }
+      void apiMarkNotificationRead(notif.id).catch(() => {});
     }
     setSelectedNotif({ ...notif, isRead: true });
   };
 
   const handleMarkAllRead = () => {
     markAllNotificationsReadLocal();
-    if (getAuthToken() && navigator.onLine) {
-      void apiMarkAllNotificationsRead().catch(() => {});
-    }
+    void apiMarkAllNotificationsRead().catch(() => {});
     if (selectedNotif) {
       setSelectedNotif({ ...selectedNotif, isRead: true });
     }
