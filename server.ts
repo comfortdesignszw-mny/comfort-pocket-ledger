@@ -72,13 +72,68 @@ async function writeAuditLog(params: {
   );
 }
 
+async function writeWorkspaceNotification(params: {
+  tenantId: string;
+  txId: string;
+  eventType: 'sale' | 'expense' | 'credit_sale' | 'debt_repayment' | 'reversal' | 'edit_request';
+  title: string;
+  message: string;
+  actorUserId: string;
+  actorName: string;
+  amountUsd: number;
+  paymentMethod?: string | null;
+  details: Record<string, unknown>;
+  createdAt?: number;
+}): Promise<void> {
+  await dbRun(
+    `INSERT INTO workspace_notifications (
+       id, tenant_id, tx_id, event_type, title, message,
+       actor_user_id, actor_name, amount_usd, payment_method, details_json, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      generateId('ntf'),
+      params.tenantId,
+      params.txId,
+      params.eventType,
+      params.title,
+      params.message,
+      params.actorUserId,
+      params.actorName,
+      Math.round(params.amountUsd),
+      params.paymentMethod || null,
+      JSON.stringify(params.details),
+      params.createdAt || Date.now(),
+    ]
+  );
+}
+
+function validateLogoDataUrl(raw: unknown): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (raw === undefined || raw === null || raw === '') {
+    return { ok: true, value: null };
+  }
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'Logo must be a valid image' };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: null };
+  if (trimmed.length > 380_000) {
+    return { ok: false, error: 'Company logo image is too large (max ~280KB)' };
+  }
+  if (!/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    return { ok: false, error: 'Logo must be a PNG, JPEG, or WebP image' };
+  }
+  return { ok: true, value: trimmed };
+}
+
 interface TenantRow {
   id: string;
   workspace_code: string;
   business_name: string;
   address: string;
   phone_whatsapp: string;
+  email?: string;
   city: string;
+  logo_data_url?: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -103,7 +158,9 @@ function serializeTenant(row: TenantRow) {
     businessName: row.business_name,
     address: row.address,
     phoneWhatsapp: row.phone_whatsapp,
+    email: row.email || '',
     city: row.city,
+    logoDataUrl: row.logo_data_url || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -154,7 +211,9 @@ async function startServer() {
         businessName,
         address,
         phoneWhatsapp,
+        email,
         city,
+        logoDataUrl,
         adminUsername,
         adminDisplayName,
         pin,
@@ -178,6 +237,11 @@ async function startServer() {
       }
       if (typeof pin !== 'string' || !/^\d{4}$/.test(pin)) {
         res.status(400).json({ error: 'PIN must be exactly 4 numeric digits' });
+        return;
+      }
+      const logoCheck = validateLogoDataUrl(logoDataUrl);
+      if (logoCheck.ok === false) {
+        res.status(400).json({ error: logoCheck.error });
         return;
       }
 
@@ -211,17 +275,20 @@ async function startServer() {
         typeof adminDisplayName === 'string' && adminDisplayName.trim()
           ? adminDisplayName.trim()
           : adminUsername.trim();
+      const cleanEmail = typeof email === 'string' ? email.trim().slice(0, 160) : '';
 
       await dbRun(
-        `INSERT INTO tenants (id, workspace_code, business_name, address, phone_whatsapp, city, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO tenants (id, workspace_code, business_name, address, phone_whatsapp, email, city, logo_data_url, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           tenantId,
           workspaceCode,
           cleanBizName,
           address.trim(),
           phoneWhatsapp.trim(),
+          cleanEmail,
           typeof city === 'string' && city.trim() ? city.trim() : 'Harare',
+          logoCheck.value,
           now,
           now,
         ]
@@ -402,23 +469,39 @@ async function startServer() {
     async (req: AuthenticatedRequest, res) => {
       try {
         const authUser = req.authUser!;
-        const { businessName, address, phoneWhatsapp, city } = req.body as Record<string, unknown>;
+        const { businessName, address, phoneWhatsapp, email, city, logoDataUrl } = req.body as Record<
+          string,
+          unknown
+        >;
 
         if (typeof businessName !== 'string' || !businessName.trim()) {
           res.status(400).json({ error: 'Business Name is required' });
           return;
         }
 
+        const logoCheck = validateLogoDataUrl(logoDataUrl);
+        if (logoCheck.ok === false) {
+          res.status(400).json({ error: logoCheck.error });
+          return;
+        }
+
+        const currentTenant = await dbGet<TenantRow>('SELECT * FROM tenants WHERE id = ?', [authUser.tenantId]);
+        const nextLogo = logoDataUrl === undefined ? (currentTenant?.logo_data_url ?? null) : logoCheck.value;
+        const nextEmail =
+          typeof email === 'string' ? email.trim().slice(0, 160) : (currentTenant?.email ?? '');
+
         const now = Date.now();
         await dbRun(
           `UPDATE tenants
-           SET business_name = ?, address = ?, phone_whatsapp = ?, city = ?, updated_at = ?
+           SET business_name = ?, address = ?, phone_whatsapp = ?, email = ?, city = ?, logo_data_url = ?, updated_at = ?
            WHERE id = ?`,
           [
             businessName.trim(),
             typeof address === 'string' ? address.trim() : '',
             typeof phoneWhatsapp === 'string' ? phoneWhatsapp.trim() : '',
+            nextEmail,
             typeof city === 'string' && city.trim() ? city.trim() : 'Harare',
+            nextLogo,
             now,
             authUser.tenantId,
           ]
@@ -686,18 +769,26 @@ async function startServer() {
         acceptedIds.debtors.push(id);
       }
 
-      // 2. Stock Items
+      // 2. Stock Items (RBAC: Only Admin and Supervisor have full CRUD; Sales Reps are read-only)
       for (const s of body.stockItems || []) {
         const id = String(s.id || '');
         if (!id || typeof s.name !== 'string' || !s.name.trim()) continue;
+        if (authUser.role === 'sales_rep') {
+          rejectedReasons.push({
+            entity: 'stock_item',
+            id,
+            reason: 'Sales Reps have view-only inventory permissions.',
+          });
+          continue;
+        }
         const existing = await dbGet<{ id: string; tenant_id: string }>(
           'SELECT id, tenant_id FROM stock_items WHERE id = ?',
           [id]
         );
         if (existing && existing.tenant_id !== authUser.tenantId) continue;
 
-        const deletedAt =
-          authUser.role === 'admin' && typeof s.deletedAt === 'number' ? s.deletedAt : null;
+        const canDeleteStock = authUser.role === 'admin' || authUser.role === 'supervisor';
+        const deletedAt = canDeleteStock && typeof s.deletedAt === 'number' ? s.deletedAt : null;
 
         if (!existing) {
           await dbRun(
@@ -805,6 +896,13 @@ async function startServer() {
           );
           acceptedIds.transactions.push(id);
         } else {
+          const txCreatedAt = typeof tx.createdAt === 'number' ? tx.createdAt : now;
+          const debtorIdVal = typeof tx.debtorId === 'string' ? tx.debtorId : null;
+          const descVal = typeof tx.description === 'string' ? tx.description : null;
+          const catVal = typeof tx.category === 'string' ? tx.category : null;
+          const notesVal = typeof tx.notes === 'string' ? tx.notes : null;
+          const itemsArr = Array.isArray(tx.items) ? tx.items : null;
+
           await dbRun(
             `INSERT INTO transactions (
                id, tenant_id, created_by_user_id, created_by_name, type, amount_usd,
@@ -818,19 +916,98 @@ async function startServer() {
               authUser.displayName,
               txType,
               amountUsd,
-              typeof tx.description === 'string' ? tx.description : null,
-              typeof tx.category === 'string' ? tx.category : null,
+              descVal,
+              catVal,
               payMethod,
-              typeof tx.debtorId === 'string' ? tx.debtorId : null,
+              debtorIdVal,
               typeof tx.stockItemId === 'string' ? tx.stockItemId : null,
               typeof tx.quantitySold === 'number' ? tx.quantitySold : null,
               typeof tx.unitPriceUsd === 'number' ? tx.unitPriceUsd : null,
-              Array.isArray(tx.items) ? JSON.stringify(tx.items) : null,
-              typeof tx.notes === 'string' ? tx.notes : null,
-              typeof tx.createdAt === 'number' ? tx.createdAt : now,
+              itemsArr ? JSON.stringify(itemsArr) : null,
+              notesVal,
+              txCreatedAt,
               now,
             ]
           );
+
+          // Atomically decrement sold stock quantities on new sales (especially important for Sales Reps)
+          if (txType === 'sale') {
+            if (itemsArr && itemsArr.length > 0) {
+              for (const li of itemsArr as Array<{ stockItemId?: string; quantity?: number }>) {
+                if (li.stockItemId && typeof li.quantity === 'number' && li.quantity > 0) {
+                  await dbRun(
+                    'UPDATE stock_items SET quantity_on_hand = MAX(0, quantity_on_hand - ?), updated_at = ? WHERE id = ? AND tenant_id = ?',
+                    [li.quantity, now, li.stockItemId, authUser.tenantId]
+                  );
+                }
+              }
+            } else if (typeof tx.stockItemId === 'string' && typeof tx.quantitySold === 'number' && tx.quantitySold > 0) {
+              await dbRun(
+                'UPDATE stock_items SET quantity_on_hand = MAX(0, quantity_on_hand - ?), updated_at = ? WHERE id = ? AND tenant_id = ?',
+                [tx.quantitySold, now, tx.stockItemId, authUser.tenantId]
+              );
+            }
+          }
+
+          // Create Workspace Notification for Admins & Supervisors
+          let debtorName: string | null = null;
+          if (debtorIdVal) {
+            const deb = await dbGet<{ name: string }>(
+              'SELECT name FROM debtors WHERE id = ? AND tenant_id = ?',
+              [debtorIdVal, authUser.tenantId]
+            );
+            debtorName = deb?.name || null;
+          }
+          const amtText = `$${(amountUsd / 100).toFixed(2)}`;
+          const eventType =
+            txType === 'expense' ? 'expense' : payMethod === 'credit' ? 'credit_sale' : 'sale';
+          const title =
+            eventType === 'expense'
+              ? `Expense by ${authUser.displayName} (${amtText})`
+              : eventType === 'credit_sale'
+              ? `Credit Sale by ${authUser.displayName} (${amtText})`
+              : `New Sale by ${authUser.displayName} (${amtText})`;
+          const itemSummary =
+            itemsArr && itemsArr.length > 0
+              ? (itemsArr as Array<{ name?: string; quantity?: number }>)
+                  .map((i) => `${i.quantity || 1}x ${i.name || 'Item'}`)
+                  .join(', ')
+              : descVal || catVal || 'Transaction';
+          const message =
+            eventType === 'expense'
+              ? `${authUser.displayName} recorded an expense of ${amtText} (${catVal || 'Expense'}): ${itemSummary}`
+              : eventType === 'credit_sale'
+              ? `${authUser.displayName} recorded a CREDIT sale of ${amtText}${debtorName ? ` for ${debtorName}` : ''}: ${itemSummary}`
+              : `${authUser.displayName} recorded a ${payMethod.toUpperCase()} sale of ${amtText}: ${itemSummary}`;
+
+          await writeWorkspaceNotification({
+            tenantId: authUser.tenantId,
+            txId: id,
+            eventType,
+            title,
+            message,
+            actorUserId: authUser.userId,
+            actorName: authUser.displayName,
+            amountUsd,
+            paymentMethod: payMethod,
+            createdAt: txCreatedAt,
+            details: {
+              txId: id,
+              type: txType,
+              amountUsd,
+              paymentMethod: payMethod,
+              category: catVal,
+              description: descVal,
+              debtorId: debtorIdVal,
+              debtorName,
+              items: itemsArr || undefined,
+              notes: notesVal,
+              actorUserId: authUser.userId,
+              actorName: authUser.displayName,
+              createdAt: txCreatedAt,
+            },
+          });
+
           acceptedIds.transactions.push(id);
         }
       }
@@ -852,6 +1029,9 @@ async function startServer() {
           continue;
         }
 
+        const payCreatedAt = typeof p.createdAt === 'number' ? p.createdAt : now;
+        const payNotes = typeof p.notes === 'string' ? p.notes : null;
+
         await dbRun(
           `INSERT INTO debtor_payments (id, tenant_id, debtor_id, created_by_user_id, created_by_name, amount_usd, notes, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -862,11 +1042,44 @@ async function startServer() {
             authUser.userId,
             authUser.displayName,
             amountUsd,
-            typeof p.notes === 'string' ? p.notes : null,
-            typeof p.createdAt === 'number' ? p.createdAt : now,
+            payNotes,
+            payCreatedAt,
             now,
           ]
         );
+
+        const deb = await dbGet<{ name: string }>(
+          'SELECT name FROM debtors WHERE id = ? AND tenant_id = ?',
+          [debtorId, authUser.tenantId]
+        );
+        const debtorName = deb?.name || 'Credit Customer';
+        const amtText = `$${(amountUsd / 100).toFixed(2)}`;
+        await writeWorkspaceNotification({
+          tenantId: authUser.tenantId,
+          txId: id,
+          eventType: 'debt_repayment',
+          title: `Credit Repayment by ${authUser.displayName} (${amtText})`,
+          message: `${authUser.displayName} collected ${amtText} credit repayment from ${debtorName}`,
+          actorUserId: authUser.userId,
+          actorName: authUser.displayName,
+          amountUsd,
+          paymentMethod: 'cash',
+          createdAt: payCreatedAt,
+          details: {
+            txId: id,
+            type: 'debt_repayment',
+            amountUsd,
+            paymentMethod: 'cash',
+            debtorId,
+            debtorName,
+            description: `Debt Repayment from ${debtorName}`,
+            notes: payNotes,
+            actorUserId: authUser.userId,
+            actorName: authUser.displayName,
+            createdAt: payCreatedAt,
+          },
+        });
+
         acceptedIds.debtorPayments.push(id);
       }
 
@@ -1042,6 +1255,36 @@ async function startServer() {
               [authUser.tenantId]
             );
 
+      const notifRows =
+        authUser.role === 'sales_rep'
+          ? []
+          : await dbAll<Record<string, unknown>>(
+              `SELECT n.*, CASE WHEN r.notification_id IS NOT NULL THEN 1 ELSE 0 END AS is_read
+               FROM workspace_notifications n
+               LEFT JOIN notification_reads r
+                 ON r.notification_id = n.id AND r.user_id = ?
+               WHERE n.tenant_id = ?
+               ORDER BY n.created_at DESC
+               LIMIT 60`,
+              [authUser.userId, authUser.tenantId]
+            );
+
+      const notifications = notifRows.map((n) => ({
+        id: n.id,
+        tenantId: n.tenant_id,
+        txId: n.tx_id,
+        eventType: n.event_type,
+        title: n.title,
+        message: n.message,
+        actorUserId: n.actor_user_id,
+        actorName: n.actor_name,
+        amountUsd: n.amount_usd,
+        paymentMethod: n.payment_method,
+        details: n.details_json ? JSON.parse(String(n.details_json)) : {},
+        isRead: n.is_read === 1,
+        createdAt: n.created_at,
+      }));
+
       res.json({
         syncedAt: Date.now(),
         tenant: tenantRow ? serializeTenant(tenantRow) : null,
@@ -1150,12 +1393,142 @@ async function startServer() {
           reviewedAt: er.reviewed_at,
         })),
         staffUsers: staffUsers.map(serializeUser),
+        notifications,
       });
     } catch (err) {
       console.error('Sync pull error:', err);
       res.status(500).json({ error: 'Sync pull failed' });
     }
   });
+
+  // -------------------------------------------------------------
+  // STOCK DELETE (Admin & Supervisor only) + WORKSPACE NOTIFICATIONS
+  // -------------------------------------------------------------
+  app.delete(
+    '/api/stock/:id',
+    requireAuth,
+    requirePinUpdated,
+    requireRole('admin', 'supervisor'),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const authUser = req.authUser!;
+        const stockId = req.params.id;
+        const now = Date.now();
+        const result = await dbRun(
+          'UPDATE stock_items SET deleted_at = ?, updated_at = ? WHERE id = ? AND tenant_id = ?',
+          [now, now, stockId, authUser.tenantId]
+        );
+        if (result.changes === 0) {
+          res.status(404).json({ error: 'Stock item not found' });
+          return;
+        }
+        await writeAuditLog({
+          tenantId: authUser.tenantId,
+          actorUserId: authUser.userId,
+          actorName: authUser.displayName,
+          action: 'STOCK_DELETED',
+          targetType: 'stock_item',
+          targetId: stockId,
+          details: `Stock item removed by ${authUser.role}`,
+        });
+        res.json({ ok: true });
+      } catch (err) {
+        console.error('Delete stock error:', err);
+        res.status(500).json({ error: 'Failed to delete stock item' });
+      }
+    }
+  );
+
+  app.get(
+    '/api/notifications',
+    requireAuth,
+    requirePinUpdated,
+    requireRole('admin', 'supervisor'),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const authUser = req.authUser!;
+        const rows = await dbAll<Record<string, unknown>>(
+          `SELECT n.*, CASE WHEN r.notification_id IS NOT NULL THEN 1 ELSE 0 END AS is_read
+           FROM workspace_notifications n
+           LEFT JOIN notification_reads r
+             ON r.notification_id = n.id AND r.user_id = ?
+           WHERE n.tenant_id = ?
+           ORDER BY n.created_at DESC
+           LIMIT 60`,
+          [authUser.userId, authUser.tenantId]
+        );
+        const notifications = rows.map((n) => ({
+          id: n.id,
+          tenantId: n.tenant_id,
+          txId: n.tx_id,
+          eventType: n.event_type,
+          title: n.title,
+          message: n.message,
+          actorUserId: n.actor_user_id,
+          actorName: n.actor_name,
+          amountUsd: n.amount_usd,
+          paymentMethod: n.payment_method,
+          details: n.details_json ? JSON.parse(String(n.details_json)) : {},
+          isRead: n.is_read === 1,
+          createdAt: n.created_at,
+        }));
+        res.json({ notifications });
+      } catch (err) {
+        console.error('Get notifications error:', err);
+        res.status(500).json({ error: 'Failed to load notifications' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/notifications/read-all',
+    requireAuth,
+    requirePinUpdated,
+    requireRole('admin', 'supervisor'),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const authUser = req.authUser!;
+        const now = Date.now();
+        const rows = await dbAll<{ id: string }>(
+          'SELECT id FROM workspace_notifications WHERE tenant_id = ?',
+          [authUser.tenantId]
+        );
+        for (const r of rows) {
+          await dbRun(
+            `INSERT OR IGNORE INTO notification_reads (notification_id, user_id, tenant_id, read_at)
+             VALUES (?, ?, ?, ?)`,
+            [r.id, authUser.userId, authUser.tenantId, now]
+          );
+        }
+        res.json({ ok: true });
+      } catch (err) {
+        console.error('Read all notifications error:', err);
+        res.status(500).json({ error: 'Failed to mark notifications read' });
+      }
+    }
+  );
+
+  app.post(
+    '/api/notifications/:id/read',
+    requireAuth,
+    requirePinUpdated,
+    requireRole('admin', 'supervisor'),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const authUser = req.authUser!;
+        const notifId = req.params.id;
+        await dbRun(
+          `INSERT OR IGNORE INTO notification_reads (notification_id, user_id, tenant_id, read_at)
+           VALUES (?, ?, ?, ?)`,
+          [notifId, authUser.userId, authUser.tenantId, Date.now()]
+        );
+        res.json({ ok: true });
+      } catch (err) {
+        console.error('Read notification error:', err);
+        res.status(500).json({ error: 'Failed to mark notification read' });
+      }
+    }
+  );
 
   // -------------------------------------------------------------
   // TRANSACTION REVERSALS, DELETIONS & SUPERVISOR EDIT APPROVALS
@@ -1239,6 +1612,28 @@ async function startServer() {
           targetType: 'transaction',
           targetId: txId,
           details: `Reversed $${(tx.amount_usd / 100).toFixed(2)}: ${cleanReason}`,
+        });
+
+        await writeWorkspaceNotification({
+          tenantId: authUser.tenantId,
+          txId,
+          eventType: 'reversal',
+          title: `Sale Reversed by ${authUser.displayName} ($${(tx.amount_usd / 100).toFixed(2)})`,
+          message: `${authUser.displayName} reversed a ${tx.type} of $${(tx.amount_usd / 100).toFixed(2)}. Reason: ${cleanReason}`,
+          actorUserId: authUser.userId,
+          actorName: authUser.displayName,
+          amountUsd: tx.amount_usd,
+          paymentMethod: null,
+          createdAt: now,
+          details: {
+            txId,
+            type: tx.type,
+            amountUsd: tx.amount_usd,
+            reason: cleanReason,
+            actorUserId: authUser.userId,
+            actorName: authUser.displayName,
+            createdAt: now,
+          },
         });
 
         res.json({ ok: true, reversedAt: now });
@@ -1366,6 +1761,30 @@ async function startServer() {
           targetType: 'transaction',
           targetId: transactionId,
           details: `Requested edit to $${(Math.round(proposedAmountUsd) / 100).toFixed(2)}: ${reason.trim()}`,
+        });
+
+        await writeWorkspaceNotification({
+          tenantId: authUser.tenantId,
+          txId: transactionId,
+          eventType: 'edit_request',
+          title: `Edit Request from ${authUser.displayName} ($${(Math.round(proposedAmountUsd) / 100).toFixed(2)})`,
+          message: `${authUser.displayName} requested Admin approval to edit a transaction to $${(Math.round(proposedAmountUsd) / 100).toFixed(2)}. Reason: ${reason.trim()}`,
+          actorUserId: authUser.userId,
+          actorName: authUser.displayName,
+          amountUsd: Math.round(proposedAmountUsd),
+          paymentMethod: payMethod,
+          createdAt: now,
+          details: {
+            txId: transactionId,
+            editRequestId: reqId,
+            amountUsd: Math.round(proposedAmountUsd),
+            paymentMethod: payMethod,
+            description: typeof proposedDescription === 'string' ? proposedDescription : null,
+            reason: reason.trim(),
+            actorUserId: authUser.userId,
+            actorName: authUser.displayName,
+            createdAt: now,
+          },
         });
 
         res.status(201).json({ ok: true, id: reqId });

@@ -27,9 +27,15 @@ export function generateSaleReceiptPdf(
 
   const items = transaction.items && transaction.items.length > 0 ? transaction.items : null;
   const itemCount = items ? items.length : 1;
+  const hasLogo = Boolean(tenant?.logoDataUrl || settings.logoDataUrl);
+  const logoDataUrl = tenant?.logoDataUrl || settings.logoDataUrl || null;
+  const email = tenant?.email || settings.email || '';
 
   // Calculate needed receipt height dynamically
-  const calculatedHeight = Math.max(168, 122 + (itemCount * 12) + (transaction.notes ? 10 : 0));
+  const calculatedHeight = Math.max(
+    172,
+    126 + (hasLogo ? 18 : 0) + (email ? 4 : 0) + itemCount * 12 + (transaction.notes ? 10 : 0)
+  );
 
   // Create an 80mm width standard thermal / mobile voucher receipt format
   const doc = new jsPDF({
@@ -39,7 +45,7 @@ export function generateSaleReceiptPdf(
   });
 
   const pageWidth = 80;
-  let y = 10;
+  const headerH = hasLogo ? 33 : 18;
 
   // Header - Indigo Brand Bar (or Rose if reversed)
   if (transaction.isReversed) {
@@ -47,19 +53,47 @@ export function generateSaleReceiptPdf(
   } else {
     doc.setFillColor(79, 70, 229);
   }
-  doc.rect(0, 0, pageWidth, 18, 'F');
+  doc.rect(0, 0, pageWidth, headerH, 'F');
+
+  let titleY = 8;
+  if (logoDataUrl) {
+    try {
+      const box = 14;
+      const boxX = (pageWidth - box) / 2;
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(boxX, 3, box, box, 2, 2, 'F');
+      const props = doc.getImageProperties(logoDataUrl);
+      const ratio = Math.min((box - 2) / props.width, (box - 2) / props.height);
+      const w = props.width * ratio;
+      const h = props.height * ratio;
+      const fmt = logoDataUrl.startsWith('data:image/jpeg') || logoDataUrl.startsWith('data:image/jpg')
+        ? 'JPEG'
+        : logoDataUrl.startsWith('data:image/webp')
+        ? 'WEBP'
+        : 'PNG';
+      doc.addImage(logoDataUrl, fmt, boxX + (box - w) / 2, 3 + (box - h) / 2, w, h);
+      titleY = 22.5;
+    } catch {
+      titleY = 8;
+    }
+  }
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
+  doc.setFontSize(10.5);
   const businessTitle = (tenant?.businessName || settings.businessName || 'COMFORT POCKET LEDGER').toUpperCase();
-  doc.text(businessTitle, pageWidth / 2, 8, { align: 'center' });
+  doc.text(businessTitle, pageWidth / 2, titleY, { align: 'center' });
 
   doc.setFontSize(7.5);
   doc.setFont('helvetica', 'normal');
-  doc.text(transaction.isReversed ? 'VOID / REVERSED RECEIPT' : 'OFFICIAL SALES RECEIPT', pageWidth / 2, 13, { align: 'center' });
+  doc.text(
+    transaction.isReversed ? 'VOID / REVERSED RECEIPT' : 'OFFICIAL SALES RECEIPT',
+    pageWidth / 2,
+    titleY + 5,
+    { align: 'center' }
+  );
 
-  y = 23;
+  let y = headerH + 5;
 
   // Business Location & Contact Details
   doc.setTextColor(50, 50, 50);
@@ -80,6 +114,11 @@ export function generateSaleReceiptPdf(
   const phone = tenant?.phoneWhatsapp || settings.phoneNumber;
   if (phone) {
     doc.text(`Tel / WhatsApp: ${phone}`, pageWidth / 2, y, { align: 'center' });
+    y += 4;
+  }
+
+  if (email) {
+    doc.text(`Email: ${email}`, pageWidth / 2, y, { align: 'center' });
     y += 4;
   }
 

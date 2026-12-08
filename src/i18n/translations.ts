@@ -160,6 +160,14 @@ export interface Translations {
   downloadMyReport: string;
   syncNow: string;
   logoutSwitchUser: string;
+  reports: string;
+  notifications: string;
+  companyLogo: string;
+  businessEmail: string;
+  viewOnlyInventory: string;
+  staffRoster: string;
+  downloadPdf: string;
+  noNotifications: string;
 }
 
 export const translations: Record<SupportedLanguage, Translations> = {
@@ -315,6 +323,14 @@ export const translations: Record<SupportedLanguage, Translations> = {
     downloadMyReport: 'Download My Daily Report',
     syncNow: 'Sync Now',
     logoutSwitchUser: 'Switch User / Sign Out',
+    reports: 'Reports',
+    notifications: 'Workspace Alerts',
+    companyLogo: 'Company Logo',
+    businessEmail: 'Business Email',
+    viewOnlyInventory: 'View-Only Inventory',
+    staffRoster: 'Workspace Team Roster',
+    downloadPdf: 'Download PDF',
+    noNotifications: 'No workspace notifications yet.',
   },
   sn: {
     appName: 'Bhuku Rangu reMari',
@@ -468,6 +484,14 @@ export const translations: Record<SupportedLanguage, Translations> = {
     downloadMyReport: 'Dhaunirodha Gwaro Rangu',
     syncNow: 'Sync Izvozvi',
     logoutSwitchUser: 'Chinja Mushandi / Buda',
+    reports: 'Magwaro (Reports)',
+    notifications: 'Zviziviso (Alerts)',
+    companyLogo: 'Logo yeKambani',
+    businessEmail: 'Email yeBhizimusi',
+    viewOnlyInventory: 'Kutarisa Stock Chete',
+    staffRoster: 'Vashandi Vese Vebhizimusi',
+    downloadPdf: 'Dhaunirodha PDF',
+    noNotifications: 'Hapana zviziviso parizvino.',
   },
   nd: {
     appName: 'Ibhuku Lemali Esikhwameni',
@@ -621,5 +645,13 @@ export const translations: Record<SupportedLanguage, Translations> = {
     downloadMyReport: 'Khipha Umbiko Wami',
     syncNow: 'Sync Khathesi',
     logoutSwitchUser: 'Tshintsha Umsebenzi / Phuma',
+    reports: 'Imibiko (Reports)',
+    notifications: 'Izaziso (Alerts)',
+    companyLogo: 'I-Logo Yenkampani',
+    businessEmail: 'I-Email Yebhizinisi',
+    viewOnlyInventory: 'Ukubona Impahla Kuphela',
+    staffRoster: 'Abasebenzi Bonke Bebhizinisi',
+    downloadPdf: 'Khipha i-PDF',
+    noNotifications: 'Akukho zaziso okwamanje.',
   },
 };

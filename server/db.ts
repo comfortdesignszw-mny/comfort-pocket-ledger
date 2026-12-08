@@ -198,9 +198,31 @@ export async function initD1Schema(): Promise<void> {
     for (const stmt of statements) {
       await d1Fetch(stmt);
     }
+
+    // Safely migrate pre-existing tenants tables that lack email / logo_data_url
+    try {
+      const cols = await d1Fetch<{ name: string }>('PRAGMA table_info(tenants)');
+      const names = new Set(cols.results.map((c) => c.name));
+      if (!names.has('email')) {
+        await d1Fetch("ALTER TABLE tenants ADD COLUMN email TEXT NOT NULL DEFAULT ''");
+      }
+      if (!names.has('logo_data_url')) {
+        await d1Fetch('ALTER TABLE tenants ADD COLUMN logo_data_url TEXT');
+      }
+    } catch {
+      // ignore if already present
+    }
   } else {
     const db = getLocalDb();
     db.exec(schemaSql);
+    const cols = db.prepare('PRAGMA table_info(tenants)').all() as Array<{ name: string }>;
+    const names = new Set(cols.map((c) => c.name));
+    if (!names.has('email')) {
+      db.exec("ALTER TABLE tenants ADD COLUMN email TEXT NOT NULL DEFAULT ''");
+    }
+    if (!names.has('logo_data_url')) {
+      db.exec('ALTER TABLE tenants ADD COLUMN logo_data_url TEXT');
+    }
   }
 
   schemaInitialized = true;

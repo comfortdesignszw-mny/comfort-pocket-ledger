@@ -24,12 +24,16 @@ import {
   FileText,
   LogOut,
   KeyRound,
+  Bell,
+  FileBarChart2,
+  X,
 } from 'lucide-react';
 import type {
   Transaction,
   TransactionType,
   SupportedLanguage,
   StockItem,
+  WorkspaceNotification,
 } from './types';
 import {
   initDatabase,
@@ -41,14 +45,19 @@ import {
   getActiveSession,
   setActiveSession,
   clearActiveSession,
+  getUnreadNotificationsCount,
+  setWorkspaceNotificationsLocal,
+  isNotificationSoundEnabled,
+  claimNewlyArrivedUnreadNotifications,
 } from './db/storage';
-import { apiLogin, getAuthToken, clearAuthToken } from './db/api';
+import { apiLogin, apiGetNotifications, getAuthToken, clearAuthToken } from './db/api';
 import {
   initSyncListeners,
   syncWithServer,
   subscribeToSyncState,
   type SyncState,
 } from './db/sync';
+import { initAudioUnlockListener, playNotificationAlert } from './utils/audio';
 import { translations } from './i18n/translations';
 import { AuthView } from './views/AuthView';
 import { HomeView } from './views/HomeView';
@@ -56,17 +65,20 @@ import { DebtorsView } from './views/DebtorsView';
 import { SummaryView } from './views/SummaryView';
 import { StockView } from './views/StockView';
 import { InvoicesView } from './views/InvoicesView';
+import { ReportsView } from './views/ReportsView';
 import { SettingsView } from './views/SettingsView';
 import { RecordTransactionModal } from './components/RecordTransactionModal';
 import { PinLockModal } from './components/PinLockModal';
 import { PwaInstallBanner } from './components/PwaInstallBanner';
+import { NotificationsPanelModal } from './components/NotificationsPanelModal';
 
-type ActiveTab = 'home' | 'debtors' | 'summary' | 'stock' | 'invoices' | 'settings';
+type ActiveTab = 'home' | 'debtors' | 'summary' | 'stock' | 'invoices' | 'reports' | 'settings';
 
 export default function App() {
   useEffect(() => {
     initDatabase();
     initSyncListeners();
+    initAudioUnlockListener();
 
     const params = new URLSearchParams(window.location.search);
     const action = params.get('action');
@@ -80,7 +92,7 @@ export default function App() {
       setIsRecordModalOpen(true);
     }
 
-    if (tab && ['home', 'debtors', 'summary', 'stock', 'invoices', 'settings'].includes(tab)) {
+    if (tab && ['home', 'debtors', 'summary', 'stock', 'invoices', 'reports', 'settings'].includes(tab)) {
       setActiveTab(tab as ActiveTab);
     }
 
@@ -96,6 +108,8 @@ export default function App() {
   const activeSession = getActiveSession();
   const activeUser = activeSession?.user || null;
   const activeTenant = activeSession?.tenant || null;
+  const isSupervisorOrAdmin = activeUser?.role === 'admin' || activeUser?.role === 'supervisor';
+  const unreadNotifsCount = isSupervisorOrAdmin ? getUnreadNotificationsCount() : 0;
 
   const [currentLanguage, setCurrentLanguage] = useState<SupportedLanguage>(settings.language || 'en');
   const [activeTab, setActiveTab] = useState<ActiveTab>('home');
@@ -104,6 +118,9 @@ export default function App() {
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [selectedStockItem, setSelectedStockItem] = useState<StockItem | null>(null);
   const [settingsTargetSection, setSettingsTargetSection] = useState<string | null>(null);
+  const [isNotificationsOpen, setIsNotificationsOpen] = useState<boolean>(false);
+  const [selectedNotifForModal, setSelectedNotifForModal] = useState<WorkspaceNotification | null>(null);
+  const [activeNotifBanner, setActiveNotifBanner] = useState<WorkspaceNotification | null>(null);
 
   // Sync status subscription
   const [syncState, setSyncState] = useState<SyncState>({
@@ -133,6 +150,105 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
   const t = translations[currentLanguage] || translations.en;
+
+  const triggerAlertsForNewlyArrived = () => {
+    const newlyArrived = claimNewlyArrivedUnreadNotifications();
+    if (newlyArrived.length === 0) return;
+
+    const latest = newlyArrived[0];
+    setActiveNotifBanner(latest);
+    setTimeout(() => {
+      setActiveNotifBanner((prev) => (prev?.id === latest.id ? null : prev));
+    }, 6500);
+
+    if (isNotificationSoundEnabled()) {
+      playNotificationAlert();
+    }
+
+    if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+      const notifBody = latest.message || `${latest.actorName} recorded a transaction`;
+      if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.ready
+          .then((reg) =>
+            reg.showNotification(latest.title, {
+              body: notifBody,
+              icon: '/icon-192.png',
+              badge: '/icon-192.png',
+              tag: latest.id,
+            })
+          )
+          .catch(() => {
+            try {
+              new Notification(latest.title, { body: notifBody, icon: '/icon-192.png' });
+            } catch {
+              // ignore
+            }
+          });
+      } else {
+        try {
+          new Notification(latest.title, { body: notifBody, icon: '/icon-192.png' });
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+
+  // Sync PWA Home-Screen App Icon Badge count for Admin / Supervisor
+  useEffect(() => {
+    const nav = navigator as Navigator & {
+      setAppBadge?: (count?: number) => Promise<void>;
+      clearAppBadge?: () => Promise<void>;
+    };
+    if (!isSupervisorOrAdmin) {
+      void nav.clearAppBadge?.().catch(() => {});
+      return;
+    }
+    if (unreadNotifsCount > 0) {
+      void nav.setAppBadge?.(unreadNotifsCount).catch(() => {});
+    } else {
+      void nav.clearAppBadge?.().catch(() => {});
+    }
+  }, [unreadNotifsCount, isSupervisorOrAdmin]);
+
+  // Listen to sync notification updates & poll server every 10s for Admin & Supervisor alerts
+  useEffect(() => {
+    if (!isSupervisorOrAdmin || !activeUser || activeUser.mustChangePin) return;
+
+    const onSyncNotifsUpdated = () => {
+      triggerAlertsForNewlyArrived();
+    };
+    window.addEventListener('pocket-ledger:notifications-updated', onSyncNotifsUpdated);
+
+    const fetchNotifications = async () => {
+      if (!getAuthToken() || !navigator.onLine) return;
+      try {
+        const res = await apiGetNotifications();
+        setWorkspaceNotificationsLocal(res.notifications);
+        triggerAlertsForNewlyArrived();
+      } catch {
+        // silent offline resilience
+      }
+    };
+
+    void fetchNotifications();
+    const timer = window.setInterval(() => {
+      void fetchNotifications();
+    }, 10_000);
+
+    const onFocusOrOnline = () => {
+      void fetchNotifications();
+    };
+    window.addEventListener('focus', onFocusOrOnline);
+    window.addEventListener('online', onFocusOrOnline);
+
+    return () => {
+      window.removeEventListener('pocket-ledger:notifications-updated', onSyncNotifsUpdated);
+      window.removeEventListener('focus', onFocusOrOnline);
+      window.removeEventListener('online', onFocusOrOnline);
+      window.clearInterval(timer);
+    };
+  }, [isSupervisorOrAdmin, activeUser?.id, activeUser?.mustChangePin]);
 
   const handleNavigateToSettings = (section?: string) => {
     if (section) {
@@ -199,6 +315,9 @@ export default function App() {
     clearActiveSession();
     setActiveTab('home');
     setShowSyncUnlockBar(false);
+    setIsNotificationsOpen(false);
+    setSelectedNotifForModal(null);
+    setActiveNotifBanner(null);
   };
 
   // GATE 1 & 2: Tenant Sign-In / Business Signup OR Mandatory First-Login PIN Change
@@ -375,6 +494,47 @@ export default function App() {
               )}
             </button>
 
+            {/* Notification Bell with Badge (Admin & Supervisor) */}
+            {isSupervisorOrAdmin && (
+              <button
+                type="button"
+                id="header-notifications-btn"
+                onClick={() => {
+                  setSelectedNotifForModal(null);
+                  setIsNotificationsOpen(true);
+                }}
+                className="relative p-1.5 rounded-xl border bg-indigo-700 hover:bg-indigo-800 text-indigo-100 border-indigo-500 transition-colors"
+                title={t.notifications}
+              >
+                <Bell className="w-4 h-4" />
+                {unreadNotifsCount > 0 && (
+                  <span
+                    id="header-notifications-badge"
+                    className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-black flex items-center justify-center border border-indigo-700 shadow-xs"
+                  >
+                    {unreadNotifsCount > 99 ? '99+' : unreadNotifsCount}
+                  </span>
+                )}
+              </button>
+            )}
+
+            {/* Reports Shortcut Button (Admin & Supervisor) */}
+            {isSupervisorOrAdmin && (
+              <button
+                type="button"
+                id="header-reports-btn"
+                onClick={() => setActiveTab(activeTab === 'reports' ? 'home' : 'reports')}
+                className={`p-1.5 rounded-xl border transition-colors ${
+                  activeTab === 'reports'
+                    ? 'bg-white text-indigo-700 border-white'
+                    : 'bg-indigo-700 hover:bg-indigo-800 text-indigo-100 border-indigo-500'
+                }`}
+                title={t.reports}
+              >
+                <FileBarChart2 className="w-4 h-4" />
+              </button>
+            )}
+
             {/* Invoices Shortcut Button */}
             <button
               type="button"
@@ -456,6 +616,39 @@ export default function App() {
         {/* PWA 1-Tap Mobile Install Banner */}
         <PwaInstallBanner />
 
+        {/* Live Workspace Transaction Notification Popup Banner (Admin & Supervisor) */}
+        {activeNotifBanner && isSupervisorOrAdmin && (
+          <div
+            id="live-notification-banner"
+            className="mx-3 mt-2 p-3 bg-slate-900 text-white rounded-2xl shadow-xl border border-indigo-400/50 flex items-center justify-between gap-2 animate-in fade-in slide-in-from-top duration-200 z-30"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedNotifForModal(activeNotifBanner);
+                setIsNotificationsOpen(true);
+                setActiveNotifBanner(null);
+              }}
+              className="flex items-center gap-2.5 text-left min-w-0 flex-1"
+            >
+              <div className="w-8 h-8 rounded-xl bg-rose-500 text-white flex items-center justify-center shrink-0">
+                <Bell className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-black truncate">{activeNotifBanner.title}</p>
+                <p className="text-[11px] text-slate-300 truncate">{activeNotifBanner.message}</p>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveNotifBanner(null)}
+              className="p-1 text-slate-400 hover:text-white rounded-lg shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {/* Global Toast Alert */}
         {toastMessage && (
           <div className="absolute top-16 left-4 right-4 z-40 p-3 bg-emerald-600 text-white rounded-2xl text-xs font-bold flex items-center gap-2 shadow-xl">
@@ -472,6 +665,7 @@ export default function App() {
               onNavigateToDebtors={() => setActiveTab('debtors')}
               onNavigateToStock={() => setActiveTab('stock')}
               onNavigateToInvoices={() => setActiveTab('invoices')}
+              onNavigateToReports={isSupervisorOrAdmin ? () => setActiveTab('reports') : undefined}
               onNavigateToSettings={handleNavigateToSettings}
               t={t}
             />
@@ -479,7 +673,12 @@ export default function App() {
 
           {activeTab === 'debtors' && <DebtorsView t={t} />}
 
-          {activeTab === 'summary' && <SummaryView t={t} />}
+          {activeTab === 'summary' && (
+            <SummaryView
+              t={t}
+              onOpenReports={isSupervisorOrAdmin ? () => setActiveTab('reports') : undefined}
+            />
+          )}
 
           {activeTab === 'stock' && (
             <StockView
@@ -494,6 +693,10 @@ export default function App() {
               onBack={() => setActiveTab('home')}
               onToast={showToast}
             />
+          )}
+
+          {activeTab === 'reports' && isSupervisorOrAdmin && (
+            <ReportsView t={t} onBack={() => setActiveTab('home')} />
           )}
 
           {activeTab === 'settings' && (
@@ -653,6 +856,18 @@ export default function App() {
                   : `Expense of $${(saved.amountUsd / 100).toFixed(2)} recorded!`
               );
             }}
+          />
+        )}
+        {/* Workspace Notifications Panel Modal */}
+        {isSupervisorOrAdmin && (
+          <NotificationsPanelModal
+            isOpen={isNotificationsOpen}
+            onClose={() => {
+              setIsNotificationsOpen(false);
+              setSelectedNotifForModal(null);
+            }}
+            t={t}
+            initialSelectedNotif={selectedNotifForModal}
           />
         )}
       </main>

@@ -18,9 +18,11 @@ import {
   Clock,
   Sparkles,
   ArrowUpRight,
+  FileText,
 } from 'lucide-react';
 import { DebtorWithBalance } from '../types';
 import { getAllDebtors, createDebtor } from '../db/storage';
+import { generateDebtorsSummaryPdf } from '../utils/reportGenerator';
 import { formatUsd, formatDate, formatShortDate } from '../utils/formatters';
 import { DebtorDetailModal } from '../components/DebtorDetailModal';
 import { Translations } from '../i18n/translations';
@@ -113,6 +115,17 @@ export const DebtorsView: React.FC<DebtorsViewProps> = ({ t }) => {
             className="w-full pl-9 pr-3.5 py-2.5 bg-white border border-slate-200 rounded-2xl text-xs sm:text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600 shadow-2xs"
           />
         </div>
+
+        <button
+          type="button"
+          id="export-debtors-pdf-btn"
+          onClick={() => generateDebtorsSummaryPdf()}
+          className="py-2.5 px-3 bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 rounded-2xl text-xs font-bold flex items-center gap-1.5 shadow-2xs shrink-0 transition-colors"
+          title="Download Debtors Ledger PDF"
+        >
+          <FileText className="w-4 h-4 text-indigo-600" />
+          <span className="hidden xs:inline">PDF</span>
+        </button>
 
         <button
           type="button"

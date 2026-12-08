@@ -9,6 +9,11 @@ import { jsPDF } from 'jspdf';
 import type { InvoiceQuote, Tenant } from '../types';
 import { getActiveTenant, getAppSettings } from '../db/storage';
 import { formatUsd } from './formatters';
+import {
+  drawA4CompanyLetterhead,
+  drawA4PageFooter,
+  resolveCompanyBrand,
+} from './pdfLetterhead';
 
 export function generateInvoiceOrQuotePdf(
   docData: InvoiceQuote,
@@ -16,12 +21,7 @@ export function generateInvoiceOrQuotePdf(
 ): void {
   const tenant = customTenant || getActiveTenant();
   const settings = getAppSettings();
-
-  const businessName = (tenant?.businessName || settings.businessName || 'COMFORT POCKET LEDGER').toUpperCase();
-  const address = tenant?.address || settings.address || '';
-  const city = tenant?.city || settings.city || '';
-  const phone = tenant?.phoneWhatsapp || settings.phoneNumber || '';
-  const workspaceCode = tenant?.workspaceCode || '';
+  const brand = resolveCompanyBrand(tenant, settings);
 
   const pdf = new jsPDF({
     orientation: 'portrait',
@@ -33,37 +33,17 @@ export function generateInvoiceOrQuotePdf(
   const isQuote = docData.docType === 'quotation';
   const accentRgb: [number, number, number] = isQuote ? [16, 185, 129] : [79, 70, 229]; // Emerald for Quote, Indigo for Invoice
 
-  // Top Header Banner
-  pdf.setFillColor(accentRgb[0], accentRgb[1], accentRgb[2]);
-  pdf.rect(0, 0, pageW, 38, 'F');
-
-  pdf.setTextColor(255, 255, 255);
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(18);
-  pdf.text(businessName, 16, 16);
-
-  pdf.setFont('helvetica', 'normal');
-  pdf.setFontSize(9);
-  const contactLine = [address, city, phone ? `WhatsApp/Tel: ${phone}` : ''].filter(Boolean).join('  •  ');
-  if (contactLine) {
-    pdf.text(contactLine, 16, 23);
-  }
-  if (workspaceCode) {
-    pdf.text(`Workspace ID: ${workspaceCode}`, 16, 29);
-  }
-
-  // Document Badge Top Right
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(22);
-  pdf.text(isQuote ? 'QUOTATION' : 'INVOICE', pageW - 16, 18, { align: 'right' });
-  pdf.setFontSize(11);
-  pdf.text(`# ${docData.docNumber}`, pageW - 16, 26, { align: 'right' });
-  pdf.setFontSize(8.5);
-  pdf.setFont('helvetica', 'normal');
-  pdf.text(`STATUS: ${docData.status.toUpperCase()}`, pageW - 16, 32, { align: 'right' });
+  // Executive Company Letterhead with Logo, Name, Phone, Email & Address
+  let y = drawA4CompanyLetterhead(pdf, {
+    brand,
+    docBadgeTitle: isQuote ? 'QUOTATION' : 'INVOICE',
+    docBadgeSub: `# ${docData.docNumber}`,
+    statusText: `STATUS: ${docData.status.toUpperCase()}`,
+    accentRgb,
+  });
 
   // Bill To & Metadata Row
-  let y = 50;
+  y += 2;
   pdf.setTextColor(30, 41, 59);
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(10);
@@ -205,13 +185,12 @@ export function generateInvoiceOrQuotePdf(
     pdf.text(wrappedNotes, 20, y + 12);
   }
 
-  // Footer
-  pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(9);
-  pdf.setTextColor(accentRgb[0], accentRgb[1], accentRgb[2]);
-  pdf.text('Thank you for your business! • Maita Basa • Siyabonga', pageW / 2, 282, {
-    align: 'center',
-  });
+  // Footer on all pages
+  const totalPages = pdf.getNumberOfPages();
+  for (let i = 1; i <= totalPages; i++) {
+    pdf.setPage(i);
+    drawA4PageFooter(pdf, brand, i, totalPages);
+  }
 
   const filename = `${docData.docType}_${docData.docNumber.toLowerCase()}.pdf`;
   pdf.save(filename);

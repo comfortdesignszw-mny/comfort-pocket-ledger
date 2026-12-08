@@ -1,7 +1,7 @@
 -- ============================================================================
 -- Comfort Pocket Ledger — Cloudflare D1 Multi-Tenant & RBAC Schema
 -- Safe to paste directly into Cloudflare Dashboard -> D1 -> Console
--- Or run via CLI: npx wrangler d1 execute YOUR_DB_NAME --remote --file=./d1/schema.sql
+-- Or run via CLI: npx wrangler d1 execute MY_DATABASE_BINDING --remote --file=./d1/schema.sql
 -- ============================================================================
 
 CREATE TABLE IF NOT EXISTS tenants (
@@ -10,7 +10,9 @@ CREATE TABLE IF NOT EXISTS tenants (
   business_name TEXT NOT NULL,
   address TEXT NOT NULL DEFAULT '',
   phone_whatsapp TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
   city TEXT NOT NULL DEFAULT 'Harare',
+  logo_data_url TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -177,3 +179,32 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_tenant ON audit_logs(tenant_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS workspace_notifications (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  tx_id TEXT NOT NULL,
+  event_type TEXT NOT NULL CHECK(event_type IN ('sale', 'expense', 'credit_sale', 'debt_repayment', 'reversal', 'edit_request')),
+  title TEXT NOT NULL,
+  message TEXT NOT NULL,
+  actor_user_id TEXT NOT NULL,
+  actor_name TEXT NOT NULL,
+  amount_usd INTEGER NOT NULL,
+  payment_method TEXT,
+  details_json TEXT,
+  created_at INTEGER NOT NULL,
+  FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_notif_tenant ON workspace_notifications(tenant_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS notification_reads (
+  notification_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  tenant_id TEXT NOT NULL,
+  read_at INTEGER NOT NULL,
+  PRIMARY KEY (notification_id, user_id),
+  FOREIGN KEY (notification_id) REFERENCES workspace_notifications(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_notif_reads_user ON notification_reads(tenant_id, user_id);

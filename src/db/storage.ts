@@ -34,6 +34,7 @@ import {
   AuditLogEntry,
   TransactionLineItem,
   PaymentMethod,
+  WorkspaceNotification,
 } from '../types';
 import { hashPin } from '../utils/formatters';
 
@@ -90,6 +91,7 @@ let stockItemsCache: StockItem[] = [];
 let invoicesQuotesCache: InvoiceQuote[] = [];
 let editRequestsCache: TransactionEditRequest[] = [];
 let staffUsersCache: StaffUser[] = [];
+let notificationsCache: WorkspaceNotification[] = [];
 let auditLogsCache: AuditLogEntry[] = [];
 let vendorCache: Vendor | null = null;
 
@@ -99,6 +101,8 @@ let settingsCache: AppSettings = {
   address: '',
   city: 'Harare',
   phoneNumber: '',
+  email: '',
+  logoDataUrl: null,
   language: 'en',
   pinHash: null,
   isPinEnabled: false,
@@ -144,6 +148,12 @@ function loadTenantDataIntoCache(tenant: Tenant, user?: StaffUser | null): void 
 
     const rawStaff = localStorage.getItem(tenantKey(tid, 'staff_users'));
     staffUsersCache = rawStaff ? JSON.parse(rawStaff) : [];
+    if (user && !staffUsersCache.some((s) => s.id === user.id)) {
+      staffUsersCache = [user, ...staffUsersCache];
+    }
+
+    const rawNotifs = localStorage.getItem(tenantKey(tid, 'notifications'));
+    notificationsCache = rawNotifs ? JSON.parse(rawNotifs) : [];
 
     vendorCache = {
       id: tenant.id,
@@ -162,6 +172,8 @@ function loadTenantDataIntoCache(tenant: Tenant, user?: StaffUser | null): void 
       address: tenant.address,
       city: tenant.city,
       phoneNumber: tenant.phoneWhatsapp,
+      email: tenant.email || '',
+      logoDataUrl: tenant.logoDataUrl || null,
     };
     localStorage.setItem(GLOBAL_SETTINGS_KEY, JSON.stringify(settingsCache));
   } catch (err) {
@@ -178,6 +190,7 @@ function clearCachesOnly(): void {
   invoicesQuotesCache = [];
   editRequestsCache = [];
   staffUsersCache = [];
+  notificationsCache = [];
   auditLogsCache = [];
   vendorCache = null;
 }
@@ -315,6 +328,10 @@ export async function setActiveSession(
     clearCachesOnly();
     loadTenantDataIntoCache(tenant, user);
   } else {
+    if (!staffUsersCache.some((s) => s.id === user.id)) {
+      staffUsersCache = [user, ...staffUsersCache];
+      persistStaffUsers();
+    }
     settingsCache = {
       ...settingsCache,
       businessName: tenant.businessName,
@@ -322,6 +339,8 @@ export async function setActiveSession(
       address: tenant.address,
       city: tenant.city,
       phoneNumber: tenant.phoneWhatsapp,
+      email: tenant.email || '',
+      logoDataUrl: tenant.logoDataUrl || null,
     };
     localStorage.setItem(GLOBAL_SETTINGS_KEY, JSON.stringify(settingsCache));
   }
@@ -340,6 +359,8 @@ export function updateActiveTenantLocal(tenant: Tenant): void {
     address: tenant.address,
     city: tenant.city,
     phoneNumber: tenant.phoneWhatsapp,
+    email: tenant.email || '',
+    logoDataUrl: tenant.logoDataUrl || null,
   };
   localStorage.setItem(GLOBAL_SETTINGS_KEY, JSON.stringify(settingsCache));
   if (vendorCache) {
@@ -431,6 +452,17 @@ function persistEditRequests() {
 function persistStaffUsers() {
   try {
     localStorage.setItem(tenantKey(currentTid(), 'staff_users'), JSON.stringify(staffUsersCache));
+  } catch (e) {
+    console.error('LocalStorage persist error:', e);
+  }
+}
+
+function persistNotifications() {
+  try {
+    localStorage.setItem(
+      tenantKey(currentTid(), 'notifications'),
+      JSON.stringify(notificationsCache.slice(0, 80))
+    );
   } catch (e) {
     console.error('LocalStorage persist error:', e);
   }
@@ -821,18 +853,20 @@ export function decrementStockQuantity(id: string, quantitySold: number): StockI
   const item = stockItemsCache.find((s) => s.id === id);
   if (!item) return undefined;
 
+  // Sales Reps have view-only inventory CRUD; backend atomically decrements stock when their sale syncs
+  const isSalesRep = activeSession?.user?.role === 'sales_rep';
   const currentQty = item.quantityOnHand || 0;
   const updatedItem: StockItem = {
     ...item,
     quantityOnHand: Math.max(0, currentQty - quantitySold),
     updatedAt: Date.now(),
-    syncStatus: 'pending',
+    syncStatus: isSalesRep ? item.syncStatus : 'pending',
   };
 
   const idx = stockItemsCache.findIndex((s) => s.id === id);
   stockItemsCache[idx] = updatedItem;
   persistStock();
-  notifySubscribers(true);
+  notifySubscribers(!isSalesRep);
   return updatedItem;
 }
 
@@ -840,6 +874,7 @@ export function decrementStockForItems(
   items: Array<{ stockItemId?: string | null; quantity: number }>
 ): void {
   initDatabase();
+  const isSalesRep = activeSession?.user?.role === 'sales_rep';
   let hasChanges = false;
   items.forEach(({ stockItemId, quantity }) => {
     if (stockItemId && quantity > 0) {
@@ -850,7 +885,7 @@ export function decrementStockForItems(
           ...stockItemsCache[idx],
           quantityOnHand: Math.max(0, currentQty - quantity),
           updatedAt: Date.now(),
-          syncStatus: 'pending',
+          syncStatus: isSalesRep ? stockItemsCache[idx].syncStatus : 'pending',
         };
         hasChanges = true;
       }
@@ -858,7 +893,7 @@ export function decrementStockForItems(
   });
   if (hasChanges) {
     persistStock();
-    notifySubscribers(true);
+    notifySubscribers(!isSalesRep);
   }
 }
 
@@ -1020,6 +1055,9 @@ export function getAllEditRequests(): TransactionEditRequest[] {
 
 export function getStaffUsers(): StaffUser[] {
   initDatabase();
+  if (staffUsersCache.length === 0 && activeSession?.user) {
+    return [activeSession.user];
+  }
   return [...staffUsersCache];
 }
 
@@ -1039,6 +1077,118 @@ export function setAuditLogsLocal(logs: AuditLogEntry[]): void {
   initDatabase();
   auditLogsCache = logs;
   notifySubscribers(false);
+}
+
+// -------------------------------------------------------------
+// WORKSPACE NOTIFICATIONS & SOUND / PUSH PREFERENCES
+// -------------------------------------------------------------
+
+export function getWorkspaceNotifications(): WorkspaceNotification[] {
+  initDatabase();
+  if (activeSession?.user?.role === 'sales_rep') return [];
+  return [...notificationsCache].sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export function getUnreadNotificationsCount(): number {
+  return getWorkspaceNotifications().filter((n) => !n.isRead).length;
+}
+
+export function setWorkspaceNotificationsLocal(serverList: WorkspaceNotification[]): void {
+  initDatabase();
+  if (activeSession?.user?.role === 'sales_rep') return;
+  notificationsCache = [...serverList].sort((a, b) => b.createdAt - a.createdAt);
+  persistNotifications();
+  notifySubscribers(false);
+}
+
+export function markNotificationReadLocal(id: string): void {
+  initDatabase();
+  notificationsCache = notificationsCache.map((n) =>
+    n.id === id ? { ...n, isRead: true } : n
+  );
+  persistNotifications();
+  notifySubscribers(false);
+}
+
+export function markAllNotificationsReadLocal(): void {
+  initDatabase();
+  notificationsCache = notificationsCache.map((n) => ({ ...n, isRead: true }));
+  persistNotifications();
+  notifySubscribers(false);
+}
+
+export function isNotificationSoundEnabled(): boolean {
+  try {
+    return localStorage.getItem('pocket_ledger_notif_sound_v1') !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+export function setNotificationSoundEnabled(enabled: boolean): void {
+  try {
+    localStorage.setItem('pocket_ledger_notif_sound_v1', enabled ? 'true' : 'false');
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Tracks which notification IDs have already played sound/push alerts for the current user.
+ * Returns only newly arrived unread notifications since last check (skips alerting historical backlog on very first load, while keeping their unread badges!).
+ */
+export function claimNewlyArrivedUnreadNotifications(): WorkspaceNotification[] {
+  initDatabase();
+  const user = activeSession?.user;
+  const tenant = activeSession?.tenant;
+  if (!user || !tenant || user.role === 'sales_rep') return [];
+
+  const storageKey = `pocket_ledger_alerted_notifs_${tenant.id}_${user.id}`;
+  let knownIds: string[] = [];
+  let isFirstBaseline = false;
+  try {
+    const raw = localStorage.getItem(storageKey);
+    if (!raw) {
+      isFirstBaseline = true;
+    } else {
+      knownIds = JSON.parse(raw);
+    }
+  } catch {
+    isFirstBaseline = true;
+  }
+
+  const allUnread = notificationsCache.filter((n) => !n.isRead);
+  const knownSet = new Set(knownIds);
+
+  if (isFirstBaseline) {
+    // Record existing backlog quietly; only alert on any notifications created in the last 2 minutes
+    const recentCutoff = Date.now() - 120_000;
+    const brandNew = allUnread.filter(
+      (n) => n.createdAt >= recentCutoff && n.actorUserId !== user.id
+    );
+    try {
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify(notificationsCache.slice(0, 120).map((n) => n.id))
+      );
+    } catch {
+      // ignore
+    }
+    return brandNew;
+  }
+
+  const newlyArrived = allUnread.filter((n) => !knownSet.has(n.id));
+  if (newlyArrived.length > 0) {
+    const merged = Array.from(
+      new Set([...newlyArrived.map((n) => n.id), ...knownIds])
+    ).slice(0, 200);
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(merged));
+    } catch {
+      // ignore
+    }
+  }
+  return newlyArrived;
 }
 
 // -------------------------------------------------------------
@@ -1117,6 +1267,7 @@ export function hydrateFromSyncPull(payload: {
   invoicesQuotes: InvoiceQuote[];
   editRequests: TransactionEditRequest[];
   staffUsers: StaffUser[];
+  notifications?: WorkspaceNotification[];
 }): void {
   initDatabase();
   if (!activeSession) return;
@@ -1134,6 +1285,8 @@ export function hydrateFromSyncPull(payload: {
       address: payload.tenant.address,
       city: payload.tenant.city,
       phoneNumber: payload.tenant.phoneWhatsapp,
+      email: payload.tenant.email || '',
+      logoDataUrl: payload.tenant.logoDataUrl || null,
     };
     localStorage.setItem(GLOBAL_SETTINGS_KEY, JSON.stringify(settingsCache));
   }
@@ -1175,7 +1328,16 @@ export function hydrateFromSyncPull(payload: {
   invoicesQuotesCache = Array.from(serverInvMap.values()).sort((a, b) => b.createdAt - a.createdAt);
 
   editRequestsCache = payload.editRequests || [];
-  staffUsersCache = payload.staffUsers || [];
+  staffUsersCache =
+    payload.staffUsers && payload.staffUsers.length > 0
+      ? payload.staffUsers
+      : activeSession?.user
+      ? [activeSession.user]
+      : [];
+  if (payload.notifications && activeSession?.user?.role !== 'sales_rep') {
+    notificationsCache = [...payload.notifications].sort((a, b) => b.createdAt - a.createdAt);
+    persistNotifications();
+  }
 
   persistTransactions();
   persistDebtors();
@@ -1264,9 +1426,12 @@ export function exportDataAsCsv(): void {
   const activeUser = activeSession?.user;
   const tenant = activeSession?.tenant;
 
-  let csvContent = `COMFORT POCKET LEDGER - FULL EXPORT\n`;
+  let csvContent = `${(tenant?.businessName || settingsCache.businessName || 'COMFORT POCKET LEDGER').toUpperCase()} - FULL LEDGER EXPORT\n`;
   if (tenant) {
     csvContent += `Business:,"${tenant.businessName} (${tenant.workspaceCode})"\n`;
+    if (tenant.phoneWhatsapp) csvContent += `Phone / WhatsApp:,"${tenant.phoneWhatsapp}"\n`;
+    if (tenant.email) csvContent += `Email:,"${tenant.email}"\n`;
+    if (tenant.address || tenant.city) csvContent += `Address:,"${[tenant.address, tenant.city].filter(Boolean).join(', ')}"\n`;
   }
   if (activeUser) {
     csvContent += `Exported By:,"${activeUser.displayName} (${activeUser.role.toUpperCase()})"\n\n`;
@@ -1353,9 +1518,13 @@ export function exportDailyTransactionsCsv(targetTimestamp?: number, filterUserI
     { name: string; collectedCents: number; creditCents: number; txCount: number }
   >();
 
-  let csvContent = `COMFORT POCKET LEDGER - DAILY SALES LOG FOR ${dateIso}\n`;
+  const companyTitle = (tenant?.businessName || settingsCache.businessName || 'Comfort Pocket Ledger').toUpperCase();
+  let csvContent = `${companyTitle} - DAILY SALES LOG FOR ${dateIso}\n`;
   csvContent += `Business:,"${tenant?.businessName || settingsCache.businessName || 'Pocket Ledger'}"\n`;
   csvContent += `Workspace Code:,"${tenant?.workspaceCode || 'LOCAL'}"\n`;
+  if (tenant?.phoneWhatsapp) csvContent += `Phone / WhatsApp:,"${tenant.phoneWhatsapp}"\n`;
+  if (tenant?.email) csvContent += `Email:,"${tenant.email}"\n`;
+  if (tenant?.address || tenant?.city) csvContent += `Address:,"${[tenant.address, tenant.city].filter(Boolean).join(', ')}"\n`;
   csvContent += `Prepared By:,"${activeUser?.displayName || settingsCache.ownerName || 'Staff'} (${
     activeUser?.role?.toUpperCase() || 'USER'
   })"\n`;
@@ -1633,4 +1802,362 @@ export function clearEntireDatabase(): void {
 // Keep backwards-compatible empty export if anything references it (production never auto-seeds)
 export function seedMarketData(): void {
   // Production rule: No fake sample data seeding
+}
+
+export type ReportIntervalType = 'daily' | 'weekly' | 'monthly' | 'custom';
+export type ReportTypeFilter = 'all' | 'sale' | 'expense' | 'credit';
+
+export interface PeriodReportEntry {
+  id: string;
+  createdAt: number;
+  staffUserId: string;
+  staffName: string;
+  entryType: 'SALE' | 'CREDIT SALE' | 'EXPENSE' | 'DEBT REPAYMENT';
+  status: 'ACTIVE' | 'REVERSED';
+  amountUsd: number;
+  paymentOrCategory: string;
+  customerName: string;
+  description: string;
+  notes: string;
+}
+
+export interface PeriodReportData {
+  startMs: number;
+  endMs: number;
+  collectedSalesCents: number;
+  cashSalesCents: number;
+  ecocashSalesCents: number;
+  debtRepaymentsCents: number;
+  creditSalesCents: number;
+  totalExpensesCents: number;
+  netProfitCents: number;
+  activeCount: number;
+  reversedCount: number;
+  staffBreakdown: Array<{
+    userId: string;
+    name: string;
+    collectedCents: number;
+    creditCents: number;
+    expenseCents: number;
+    txCount: number;
+  }>;
+  intervalBuckets: Array<{
+    label: string;
+    collectedCents: number;
+    creditCents: number;
+    expenseCents: number;
+    netCents: number;
+    txCount: number;
+  }>;
+  expenseByCategory: Array<{ category: string; amountCents: number }>;
+  entries: PeriodReportEntry[];
+}
+
+function getBucketKey(ts: number, interval: ReportIntervalType): { key: string; label: string } {
+  const d = new Date(ts);
+  if (interval === 'monthly') {
+    const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const label = d.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+    return { key: ym, label };
+  }
+  if (interval === 'weekly') {
+    const startOfWeek = new Date(d);
+    const day = startOfWeek.getDay();
+    const diff = day === 0 ? -6 : 1 - day;
+    startOfWeek.setDate(startOfWeek.getDate() + diff);
+    startOfWeek.setHours(0, 0, 0, 0);
+    const iso = startOfWeek.toISOString().split('T')[0];
+    return {
+      key: iso,
+      label: `Wk of ${startOfWeek.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`,
+    };
+  }
+  const iso = d.toISOString().split('T')[0];
+  return {
+    key: iso,
+    label: d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }),
+  };
+}
+
+export function computePeriodReportData(params: {
+  startMs: number;
+  endMs: number;
+  interval: ReportIntervalType;
+  staffUserId?: string;
+  typeFilter?: ReportTypeFilter;
+}): PeriodReportData {
+  initDatabase();
+  const activeUser = activeSession?.user;
+  const { startMs, endMs, interval, staffUserId, typeFilter = 'all' } = params;
+
+  let txs = getAllTransactions()
+    .filter((tx) => tx.createdAt >= startMs && tx.createdAt <= endMs)
+    .sort((a, b) => a.createdAt - b.createdAt);
+
+  let payments = getAllDebtorPayments()
+    .filter((p) => p.createdAt >= startMs && p.createdAt <= endMs)
+    .sort((a, b) => a.createdAt - b.createdAt);
+
+  if (staffUserId && staffUserId !== 'all' && activeUser?.role !== 'sales_rep') {
+    txs = txs.filter((t) => t.createdByUserId === staffUserId);
+    payments = payments.filter((p) => p.createdByUserId === staffUserId);
+  }
+
+  if (typeFilter === 'sale') {
+    txs = txs.filter((t) => t.type === 'sale' && t.paymentMethod !== 'credit');
+  } else if (typeFilter === 'expense') {
+    txs = txs.filter((t) => t.type === 'expense');
+    payments = [];
+  } else if (typeFilter === 'credit') {
+    txs = txs.filter((t) => t.paymentMethod === 'credit');
+  }
+
+  const debtorMap = new Map(getAllDebtors().map((d) => [d.id, d.name]));
+
+  let cashSalesCents = 0;
+  let ecocashSalesCents = 0;
+  let creditSalesCents = 0;
+  let debtRepaymentsCents = 0;
+  let totalExpensesCents = 0;
+  let activeCount = 0;
+  let reversedCount = 0;
+
+  const staffMap = new Map<
+    string,
+    { userId: string; name: string; collectedCents: number; creditCents: number; expenseCents: number; txCount: number }
+  >();
+  const bucketMap = new Map<
+    string,
+    { label: string; collectedCents: number; creditCents: number; expenseCents: number; txCount: number }
+  >();
+  const expCatMap = new Map<string, number>();
+
+  const entries: PeriodReportEntry[] = [];
+
+  const ensureStaff = (uid: string, name: string) => {
+    let curr = staffMap.get(uid);
+    if (!curr) {
+      curr = { userId: uid, name, collectedCents: 0, creditCents: 0, expenseCents: 0, txCount: 0 };
+      staffMap.set(uid, curr);
+    }
+    return curr;
+  };
+
+  const ensureBucket = (ts: number) => {
+    const { key, label } = getBucketKey(ts, interval);
+    let curr = bucketMap.get(key);
+    if (!curr) {
+      curr = { label, collectedCents: 0, creditCents: 0, expenseCents: 0, txCount: 0 };
+      bucketMap.set(key, curr);
+    }
+    return curr;
+  };
+
+  txs.forEach((tx) => {
+    const staffUid = tx.createdByUserId || tx.createdByName || 'staff';
+    const staffName = tx.createdByName || activeUser?.displayName || 'Staff';
+    const debtorName = tx.debtorId ? debtorMap.get(tx.debtorId) || 'Credit Customer' : '';
+
+    if (tx.isReversed) {
+      reversedCount += 1;
+    } else {
+      activeCount += 1;
+      const st = ensureStaff(staffUid, staffName);
+      const bk = ensureBucket(tx.createdAt);
+      st.txCount += 1;
+      bk.txCount += 1;
+
+      if (tx.type === 'sale') {
+        if (tx.paymentMethod === 'cash') {
+          cashSalesCents += tx.amountUsd;
+          st.collectedCents += tx.amountUsd;
+          bk.collectedCents += tx.amountUsd;
+        } else if (tx.paymentMethod === 'ecocash') {
+          ecocashSalesCents += tx.amountUsd;
+          st.collectedCents += tx.amountUsd;
+          bk.collectedCents += tx.amountUsd;
+        } else {
+          creditSalesCents += tx.amountUsd;
+          st.creditCents += tx.amountUsd;
+          bk.creditCents += tx.amountUsd;
+        }
+      } else {
+        totalExpensesCents += tx.amountUsd;
+        st.expenseCents += tx.amountUsd;
+        bk.expenseCents += tx.amountUsd;
+        const cat = tx.category || 'Other';
+        expCatMap.set(cat, (expCatMap.get(cat) || 0) + tx.amountUsd);
+      }
+    }
+
+    entries.push({
+      id: tx.id,
+      createdAt: tx.createdAt,
+      staffUserId: staffUid,
+      staffName,
+      entryType:
+        tx.type === 'expense'
+          ? 'EXPENSE'
+          : tx.paymentMethod === 'credit'
+          ? 'CREDIT SALE'
+          : 'SALE',
+      status: tx.isReversed ? 'REVERSED' : 'ACTIVE',
+      amountUsd: tx.isReversed ? 0 : tx.amountUsd,
+      paymentOrCategory: tx.type === 'expense' ? tx.category || 'Expense' : tx.paymentMethod.toUpperCase(),
+      customerName: debtorName,
+      description: tx.isReversed
+        ? `[REVERSED: ${tx.reversedReason || 'Cancelled'}] ${tx.description || ''}`
+        : tx.description || '',
+      notes: tx.notes || '',
+    });
+  });
+
+  payments.forEach((p) => {
+    const staffUid = p.createdByUserId || p.createdByName || 'staff';
+    const staffName = p.createdByName || activeUser?.displayName || 'Staff';
+    const debtorName = debtorMap.get(p.debtorId) || 'Customer';
+
+    activeCount += 1;
+    debtRepaymentsCents += p.amountUsd;
+    const st = ensureStaff(staffUid, staffName);
+    const bk = ensureBucket(p.createdAt);
+    st.collectedCents += p.amountUsd;
+    st.txCount += 1;
+    bk.collectedCents += p.amountUsd;
+    bk.txCount += 1;
+
+    entries.push({
+      id: p.id,
+      createdAt: p.createdAt,
+      staffUserId: staffUid,
+      staffName,
+      entryType: 'DEBT REPAYMENT',
+      status: 'ACTIVE',
+      amountUsd: p.amountUsd,
+      paymentOrCategory: 'CASH (REPAID)',
+      customerName: debtorName,
+      description: `Debt Repayment from ${debtorName}`,
+      notes: p.notes || '',
+    });
+  });
+
+  entries.sort((a, b) => a.createdAt - b.createdAt);
+
+  const collectedSalesCents = cashSalesCents + ecocashSalesCents + debtRepaymentsCents;
+  const netProfitCents = collectedSalesCents - totalExpensesCents;
+
+  const intervalBuckets = Array.from(bucketMap.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([, v]) => ({
+      ...v,
+      netCents: v.collectedCents - v.expenseCents,
+    }));
+
+  const staffBreakdown = Array.from(staffMap.values()).sort(
+    (a, b) => b.collectedCents - a.collectedCents
+  );
+
+  const expenseByCategory = Array.from(expCatMap.entries())
+    .map(([category, amountCents]) => ({ category, amountCents }))
+    .sort((a, b) => b.amountCents - a.amountCents);
+
+  return {
+    startMs,
+    endMs,
+    collectedSalesCents,
+    cashSalesCents,
+    ecocashSalesCents,
+    debtRepaymentsCents,
+    creditSalesCents,
+    totalExpensesCents,
+    netProfitCents,
+    activeCount,
+    reversedCount,
+    staffBreakdown,
+    intervalBuckets,
+    expenseByCategory,
+    entries,
+  };
+}
+
+export function exportPeriodReportCsv(params: {
+  reportTitle: string;
+  interval: ReportIntervalType;
+  startMs: number;
+  endMs: number;
+  staffUserId?: string;
+  typeFilter?: ReportTypeFilter;
+}): void {
+  initDatabase();
+  const tenant = activeSession?.tenant;
+  const activeUser = activeSession?.user;
+  const report = computePeriodReportData(params);
+
+  const startStr = new Date(params.startMs).toISOString().split('T')[0];
+  const endStr = new Date(params.endMs).toISOString().split('T')[0];
+  const companyTitle = (tenant?.businessName || settingsCache.businessName || 'Comfort Pocket Ledger').toUpperCase();
+
+  let csv = `${companyTitle} - ${params.reportTitle.toUpperCase()}\n`;
+  csv += `Company Name:,"${tenant?.businessName || settingsCache.businessName || 'Comfort Pocket Ledger'}"\n`;
+  if (tenant?.workspaceCode) csv += `Workspace Code:,"${tenant.workspaceCode}"\n`;
+  if (tenant?.phoneWhatsapp) csv += `Phone / WhatsApp:,"${tenant.phoneWhatsapp}"\n`;
+  if (tenant?.email) csv += `Email:,"${tenant.email}"\n`;
+  if (tenant?.address || tenant?.city) {
+    csv += `Address:,"${[tenant.address, tenant.city].filter(Boolean).join(', ')}"\n`;
+  }
+  csv += `Interval:,"${params.interval.toUpperCase()} (${startStr} to ${endStr})"\n`;
+  csv += `Compiled By:,"${activeUser?.displayName || 'Manager'} (${activeUser?.role?.toUpperCase() || 'STAFF'})"\n`;
+  csv += `Generated At:,"${new Date().toLocaleString()}"\n\n`;
+
+  csv += '--- FINANCIAL SUMMARY ---\n';
+  csv += `Collected Sales Total (USD),${(report.collectedSalesCents / 100).toFixed(2)}\n`;
+  csv += `Cash Sales (USD),${(report.cashSalesCents / 100).toFixed(2)}\n`;
+  csv += `EcoCash Sales (USD),${(report.ecocashSalesCents / 100).toFixed(2)}\n`;
+  csv += `Debt Repayments Collected (USD),${(report.debtRepaymentsCents / 100).toFixed(2)}\n`;
+  csv += `Credit Sales Issued (Debtors A/C) (USD),${(report.creditSalesCents / 100).toFixed(2)}\n`;
+  csv += `Total Expenses (USD),${(report.totalExpensesCents / 100).toFixed(2)}\n`;
+  csv += `Net Profit / Loss (USD),${(report.netProfitCents / 100).toFixed(2)}\n\n`;
+
+  if (report.intervalBuckets.length > 0) {
+    csv += '--- INTERVAL BREAKDOWN ---\n';
+    csv += 'Period,Transactions,Collected Sales (USD),Credit Issued (USD),Expenses (USD),Net (USD)\n';
+    report.intervalBuckets.forEach((b) => {
+      csv += `"${b.label}",${b.txCount},"${(b.collectedCents / 100).toFixed(2)}","${(
+        b.creditCents / 100
+      ).toFixed(2)}","${(b.expenseCents / 100).toFixed(2)}","${(b.netCents / 100).toFixed(2)}"\n`;
+    });
+    csv += '\n';
+  }
+
+  if (report.staffBreakdown.length > 0 && activeUser?.role !== 'sales_rep') {
+    csv += '--- STAFF PERFORMANCE BREAKDOWN ---\n';
+    csv += 'Staff Member,Records Count,Collected Sales (USD),Credit Issued (USD),Expenses (USD)\n';
+    report.staffBreakdown.forEach((s) => {
+      csv += `"${s.name}",${s.txCount},"${(s.collectedCents / 100).toFixed(2)}","${(
+        s.creditCents / 100
+      ).toFixed(2)}","${(s.expenseCents / 100).toFixed(2)}"\n`;
+    });
+    csv += '\n';
+  }
+
+  csv += '--- ITEMIZED TRANSACTIONS ---\n';
+  csv += 'Date & Time,Staff Member,Type,Status,Amount (USD),Payment/Category,Customer,Description,Notes\n';
+  report.entries.forEach((e) => {
+    const dt = new Date(e.createdAt).toLocaleString().replace(/"/g, '""');
+    const st = e.staffName.replace(/"/g, '""');
+    const cust = e.customerName.replace(/"/g, '""');
+    const desc = e.description.replace(/"/g, '""');
+    const notes = e.notes.replace(/"/g, '""');
+    csv += `"${dt}","${st}","${e.entryType}","${e.status}","${(e.amountUsd / 100).toFixed(2)}","${e.paymentOrCategory}","${cust}","${desc}","${notes}"\n`;
+  });
+
+  const slug = (tenant?.businessName || 'workspace').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.setAttribute('href', url);
+  link.setAttribute('download', `${slug}_${params.interval}_report_${startStr}_to_${endStr}.csv`);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
 }

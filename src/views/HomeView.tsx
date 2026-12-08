@@ -28,6 +28,7 @@ import {
   CheckCircle2,
   ExternalLink,
   ShieldAlert,
+  FileBarChart2,
 } from 'lucide-react';
 import {
   Transaction,
@@ -42,6 +43,7 @@ import {
   getAllDebtorPayments,
   getAllEditRequests,
   getActiveUser,
+  getStaffUsers,
   deleteTransaction,
   markTransactionReversedLocal,
   findStockItemByBarcode,
@@ -49,6 +51,7 @@ import {
 } from '../db/storage';
 import { apiReverseTransaction, apiDeleteTransaction } from '../db/api';
 import { syncWithServer } from '../db/sync';
+import { generateDailyReportPdf } from '../utils/reportGenerator';
 import {
   formatUsd,
   formatDate,
@@ -66,6 +69,7 @@ interface HomeViewProps {
   onNavigateToDebtors: () => void;
   onNavigateToStock?: () => void;
   onNavigateToInvoices?: () => void;
+  onNavigateToReports?: () => void;
   onNavigateToSettings?: (section?: string) => void;
   t: Translations;
 }
@@ -75,6 +79,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onNavigateToDebtors,
   onNavigateToStock,
   onNavigateToInvoices,
+  onNavigateToReports,
   onNavigateToSettings,
   t,
 }) => {
@@ -84,6 +89,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
   const activeUser = getActiveUser();
   const userRole = activeUser?.role || 'sales_rep';
+  const staffRoster = userRole === 'admin' ? getStaffUsers() : [];
   const allTransactions = getAllTransactions();
   const debtorsList = getAllDebtors();
   const debtorsMap = new Map<string, DebtorWithBalance>(debtorsList.map((d) => [d.id, d]));
@@ -457,15 +463,43 @@ export const HomeView: React.FC<HomeViewProps> = ({
           >
             <FileSpreadsheet className="w-4 h-4" />
             <span>
-              {userRole === 'sales_rep' ? t.downloadMyReport : t.compileStaffReports}
+              {userRole === 'sales_rep' ? t.downloadMyReport : 'Daily CSV Report'}
             </span>
           </button>
 
           <button
             type="button"
+            id="btn-download-todays-pdf-direct"
+            onClick={() => {
+              generateDailyReportPdf(dayStart);
+              setDownloadNotice('Daily PDF Report with company letterhead downloaded!');
+              setTimeout(() => setDownloadNotice(null), 3500);
+            }}
+            className="py-3 px-3 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-2xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 transition-transform active:scale-98 shadow-xs border-b-2 border-indigo-800"
+          >
+            <FileText className="w-4 h-4" />
+            <span>{t.downloadPdf}</span>
+          </button>
+
+          {userRole !== 'sales_rep' && onNavigateToReports && (
+            <button
+              type="button"
+              id="btn-open-interval-reports"
+              onClick={onNavigateToReports}
+              className="py-2.5 px-3 bg-white hover:bg-indigo-50 border border-indigo-200 text-indigo-900 rounded-2xl text-xs font-black tracking-wider flex items-center justify-center gap-1.5 transition-colors"
+            >
+              <FileBarChart2 className="w-3.5 h-3.5 text-indigo-700" />
+              <span>Interval Reports (PDF/CSV)</span>
+            </button>
+          )}
+
+          <button
+            type="button"
             id="btn-link-to-settings-export"
             onClick={() => onNavigateToSettings?.('backup-export')}
-            className="py-3 px-3 bg-white hover:bg-emerald-100 active:bg-emerald-200 border border-emerald-300 text-emerald-900 rounded-2xl text-xs font-black tracking-wider flex items-center justify-center gap-1.5 transition-colors"
+            className={`py-2.5 px-3 bg-white hover:bg-emerald-100 active:bg-emerald-200 border border-emerald-300 text-emerald-900 rounded-2xl text-xs font-black tracking-wider flex items-center justify-center gap-1.5 transition-colors ${
+              userRole === 'sales_rep' || !onNavigateToReports ? 'sm:col-span-2' : ''
+            }`}
           >
             <SettingsIcon className="w-3.5 h-3.5 text-emerald-700" />
             <span>Settings » {t.backupAndExportSection}</span>
@@ -473,6 +507,76 @@ export const HomeView: React.FC<HomeViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* ADMIN DASHBOARD: Workspace Team Roster */}
+      {userRole === 'admin' && (
+        <div
+          className="bg-white rounded-3xl p-4 shadow-2xs border border-slate-200 space-y-2.5"
+          id="admin-team-roster-card"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-700 flex items-center justify-center shrink-0">
+                <Users className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-xs font-black uppercase tracking-wider text-slate-900">
+                  {t.staffRoster} ({staffRoster.length})
+                </h3>
+                <p className="text-[11px] text-slate-500 font-medium">
+                  Active staff accounts in this workspace
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              id="admin-roster-manage-btn"
+              onClick={() => onNavigateToSettings?.('staff')}
+              className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 rounded-xl text-[11px] font-bold"
+            >
+              Manage Staff
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            {staffRoster.map((member) => (
+              <div
+                key={member.id}
+                className={`p-2.5 rounded-2xl border flex items-center justify-between gap-2 text-xs ${
+                  member.isActive
+                    ? 'bg-slate-50/80 border-slate-200'
+                    : 'bg-rose-50/50 border-rose-200 opacity-75'
+                }`}
+              >
+                <div className="min-w-0">
+                  <span className="font-bold text-slate-900 block truncate">
+                    {member.displayName}
+                  </span>
+                  <span className="text-[10px] font-mono text-slate-500">
+                    @{member.username}
+                  </span>
+                </div>
+                <span
+                  className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full shrink-0 ${
+                    member.role === 'admin'
+                      ? 'bg-indigo-100 text-indigo-800'
+                      : member.role === 'supervisor'
+                      ? 'bg-amber-100 text-amber-900'
+                      : 'bg-emerald-100 text-emerald-800'
+                  }`}
+                >
+                  {member.role === 'admin'
+                    ? t.roleAdmin
+                    : member.role === 'supervisor'
+                    ? t.roleSupervisor
+                    : t.roleSalesRep}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* OUTSTANDING CREDIT BANNER */}
       {totalOutstandingCreditCents > 0 && (

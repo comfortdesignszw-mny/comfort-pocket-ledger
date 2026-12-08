@@ -14,6 +14,7 @@ import {
   DollarSign,
   Layers,
   Users,
+  FileBarChart2,
 } from 'lucide-react';
 import { EXPENSE_CATEGORIES } from '../types';
 import {
@@ -35,9 +36,10 @@ type RangeOption = 'this_week' | 'this_month' | 'last_7' | 'last_30';
 
 interface SummaryViewProps {
   t: Translations;
+  onOpenReports?: () => void;
 }
 
-export const SummaryView: React.FC<SummaryViewProps> = ({ t }) => {
+export const SummaryView: React.FC<SummaryViewProps> = ({ t, onOpenReports }) => {
   const [selectedRange, setSelectedRange] = useState<RangeOption>('last_7');
 
   const activeUser = getActiveUser();
@@ -190,6 +192,18 @@ export const SummaryView: React.FC<SummaryViewProps> = ({ t }) => {
           {t.last30Days}
         </button>
       </div>
+
+      {isStaffLeader && onOpenReports && (
+        <button
+          type="button"
+          id="summary-open-reports-btn"
+          onClick={onOpenReports}
+          className="w-full py-2.5 px-4 bg-white hover:bg-indigo-50 border border-indigo-200 text-indigo-800 rounded-2xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-2xs transition-colors"
+        >
+          <FileBarChart2 className="w-4 h-4 text-indigo-600" />
+          <span>Compile Date-Interval {t.reports} (PDF & CSV)</span>
+        </button>
+      )}
 
       {/* Main Net Profit Banner */}
       <div

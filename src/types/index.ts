@@ -14,7 +14,9 @@ export interface Tenant {
   businessName: string;
   address: string;
   phoneWhatsapp: string;
+  email?: string;
   city: string;
+  logoDataUrl?: string | null;
   createdAt: number;
   updatedAt?: number;
 }
@@ -220,6 +222,48 @@ export interface AuditLogEntry {
   created_at: number;
 }
 
+export type NotificationEventType =
+  | 'sale'
+  | 'expense'
+  | 'credit_sale'
+  | 'debt_repayment'
+  | 'reversal'
+  | 'edit_request';
+
+export interface WorkspaceNotificationDetails {
+  txId?: string;
+  editRequestId?: string;
+  type?: string;
+  amountUsd?: number;
+  paymentMethod?: string | null;
+  category?: string | null;
+  description?: string | null;
+  debtorId?: string | null;
+  debtorName?: string | null;
+  items?: TransactionLineItem[];
+  notes?: string | null;
+  reason?: string | null;
+  actorUserId?: string;
+  actorName?: string;
+  createdAt?: number;
+}
+
+export interface WorkspaceNotification {
+  id: string;
+  tenantId: string;
+  txId: string;
+  eventType: NotificationEventType;
+  title: string;
+  message: string;
+  actorUserId: string;
+  actorName: string;
+  amountUsd: number;
+  paymentMethod?: string | null;
+  details: WorkspaceNotificationDetails;
+  isRead: boolean;
+  createdAt: number;
+}
+
 export type SupportedLanguage = 'en' | 'sn' | 'nd';
 
 export interface AppSettings {
@@ -228,6 +272,8 @@ export interface AppSettings {
   address?: string;
   city?: string;
   phoneNumber?: string;
+  email?: string;
+  logoDataUrl?: string | null;
   language: SupportedLanguage;
   pinHash: string | null;
   isPinEnabled: boolean;

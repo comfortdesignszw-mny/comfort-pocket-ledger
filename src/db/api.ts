@@ -20,6 +20,7 @@ import type {
   AuditLogEntry,
   PaymentMethod,
   TransactionLineItem,
+  WorkspaceNotification,
 } from '../types';
 
 let inMemoryBearerToken: string | null = null;
@@ -82,6 +83,7 @@ export interface SyncPullResponse {
   invoicesQuotes: InvoiceQuote[];
   editRequests: TransactionEditRequest[];
   staffUsers: StaffUser[];
+  notifications?: WorkspaceNotification[];
 }
 
 export interface SyncPushPayload {
@@ -113,7 +115,9 @@ export async function apiSignupTenant(payload: {
   businessName: string;
   address: string;
   phoneWhatsapp: string;
+  email?: string;
   city: string;
+  logoDataUrl?: string | null;
   adminUsername: string;
   adminDisplayName: string;
   pin: string;
@@ -157,7 +161,9 @@ export async function apiUpdateTenant(payload: {
   businessName: string;
   address: string;
   phoneWhatsapp: string;
+  email?: string;
   city: string;
+  logoDataUrl?: string | null;
 }): Promise<{ tenant: Tenant }> {
   return apiFetch('/api/tenant', {
     method: 'PUT',
@@ -260,4 +266,26 @@ export async function apiRejectEditRequest(
 
 export async function apiGetAuditLogs(): Promise<{ logs: AuditLogEntry[] }> {
   return apiFetch('/api/audit-logs');
+}
+
+export async function apiDeleteStockItem(stockId: string): Promise<{ ok: boolean }> {
+  return apiFetch(`/api/stock/${encodeURIComponent(stockId)}`, {
+    method: 'DELETE',
+  });
+}
+
+export async function apiGetNotifications(): Promise<{ notifications: WorkspaceNotification[] }> {
+  return apiFetch('/api/notifications');
+}
+
+export async function apiMarkNotificationRead(notificationId: string): Promise<{ ok: boolean }> {
+  return apiFetch(`/api/notifications/${encodeURIComponent(notificationId)}/read`, {
+    method: 'POST',
+  });
+}
+
+export async function apiMarkAllNotificationsRead(): Promise<{ ok: boolean }> {
+  return apiFetch('/api/notifications/read-all', {
+    method: 'POST',
+  });
 }

@@ -32,6 +32,7 @@ import {
   BellRing,
   Filter,
   Check,
+  Lock,
 } from 'lucide-react';
 import { StockItem } from '../types';
 import {
@@ -40,7 +41,9 @@ import {
   deleteStockItem,
   findStockItemByBarcode,
   restockStockItem,
+  getActiveUser,
 } from '../db/storage';
+import { apiDeleteStockItem, getAuthToken } from '../db/api';
 import { formatUsd, formatDate, parseToCents } from '../utils/formatters';
 import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
 import { Translations } from '../i18n/translations';
@@ -102,6 +105,8 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
   const [itemLowStockThreshold, setItemLowStockThreshold] = useState('5');
   const [isScannedBadge, setIsScannedBadge] = useState(false);
 
+  const activeUser = getActiveUser();
+  const canManageStock = activeUser?.role === 'admin' || activeUser?.role === 'supervisor';
   const stockItems = getAllStockItems();
 
   // Helper to get threshold for an item (defaults to 5 if not specified)
@@ -143,6 +148,12 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
   // Handle barcode scanned from scanner
   const handleBarcodeScanned = (scannedCode: string) => {
     const matchedItem = findStockItemByBarcode(scannedCode);
+    if (!canManageStock) {
+      if (matchedItem && onOpenSaleWithItem) {
+        onOpenSaleWithItem(matchedItem);
+      }
+      return;
+    }
 
     if (matchedItem) {
       // EXISTING ITEM FOUND -> Open Auto-Restock modal
@@ -167,6 +178,7 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
   };
 
   const handleAdjustQty = (item: StockItem, delta: number) => {
+    if (!canManageStock) return;
     const current = item.quantityOnHand || 0;
     const nextQty = Math.max(0, current + delta);
     saveStockItem({
@@ -241,7 +253,11 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
   };
 
   const handleDelete = (id: string) => {
+    if (!canManageStock) return;
     deleteStockItem(id);
+    if (getAuthToken() && navigator.onLine) {
+      void apiDeleteStockItem(id).catch(() => {});
+    }
     setConfirmDeleteId(null);
   };
 
@@ -264,38 +280,50 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
         </div>
 
         <div className="flex items-center gap-2">
-          {/* Scan Barcode Button */}
-          <button
-            type="button"
-            id="scan-stock-barcode-btn"
-            onClick={() => setIsScannerOpen(true)}
-            className="flex-1 sm:flex-none py-2.5 px-3.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors"
-          >
-            <Camera className="w-4 h-4" />
-            <span>{t.scanBarcode}</span>
-          </button>
+          {canManageStock ? (
+            <>
+              {/* Scan Barcode Button */}
+              <button
+                type="button"
+                id="scan-stock-barcode-btn"
+                onClick={() => setIsScannerOpen(true)}
+                className="flex-1 sm:flex-none py-2.5 px-3.5 bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors"
+              >
+                <Camera className="w-4 h-4" />
+                <span>{t.scanBarcode}</span>
+              </button>
 
-          {/* Add Stock Item Button */}
-          <button
-            type="button"
-            id="add-stock-item-btn"
-            onClick={() => {
-              setEditingItem(null);
-              setItemName('');
-              setItemBarcode('');
-              setItemUnit('units');
-              setItemQty('10');
-              setItemCostPrice('');
-              setItemSellingPrice('');
-              setItemLowStockThreshold('5');
-              setIsScannedBadge(false);
-              setIsAddModalOpen(true);
-            }}
-            className="flex-1 sm:flex-none py-2.5 px-3.5 bg-slate-900 hover:bg-slate-800 active:bg-slate-950 text-white rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors"
-          >
-            <PlusCircle className="w-4 h-4" />
-            <span>{t.addItem}</span>
-          </button>
+              {/* Add Stock Item Button */}
+              <button
+                type="button"
+                id="add-stock-item-btn"
+                onClick={() => {
+                  setEditingItem(null);
+                  setItemName('');
+                  setItemBarcode('');
+                  setItemUnit('units');
+                  setItemQty('10');
+                  setItemCostPrice('');
+                  setItemSellingPrice('');
+                  setItemLowStockThreshold('5');
+                  setIsScannedBadge(false);
+                  setIsAddModalOpen(true);
+                }}
+                className="flex-1 sm:flex-none py-2.5 px-3.5 bg-slate-900 hover:bg-slate-800 active:bg-slate-950 text-white rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 shadow-xs transition-colors"
+              >
+                <PlusCircle className="w-4 h-4" />
+                <span>{t.addItem}</span>
+              </button>
+            </>
+          ) : (
+            <span
+              id="stock-view-only-badge"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold"
+            >
+              <Lock className="w-3.5 h-3.5 text-amber-700" />
+              <span>{t.viewOnlyInventory}</span>
+            </span>
+          )}
         </div>
       </div>
 
@@ -452,7 +480,7 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
                 >
                   View All Products
                 </button>
-              ) : (
+              ) : canManageStock ? (
                 <button
                   type="button"
                   onClick={() => setIsScannerOpen(true)}
@@ -460,6 +488,10 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
                 >
                   <Camera className="w-3.5 h-3.5" /> Scan Barcode
                 </button>
+              ) : (
+                <span className="text-[11px] font-semibold text-slate-400">
+                  Ask your Supervisor or Admin to add stock items.
+                </span>
               )}
             </div>
           </div>
@@ -588,96 +620,110 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
                     </button>
                   )}
 
-                  {/* Restock Dialog trigger (Highlighted in Rose/Indigo when low stock) */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRestockTargetItem(item);
-                      setRestockQtyToAdd('10');
-                      setRestockCostPrice(item.costPriceUsd ? (item.costPriceUsd / 100).toFixed(2) : '');
-                      setRestockSellingPrice(item.sellingPriceUsd ? (item.sellingPriceUsd / 100).toFixed(2) : '');
-                    }}
-                    className={`py-1.5 px-2.5 text-xs font-bold rounded-xl flex items-center gap-1 transition-colors shadow-xs ${
-                      isLow
-                        ? 'bg-rose-600 hover:bg-rose-700 text-white font-black'
-                        : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700'
-                    }`}
-                    title="Auto Restock this item"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>+ Restock</span>
-                  </button>
+                  {/* Restock & CRUD Controls (Supervisor & Admin Only) */}
+                  {canManageStock ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRestockTargetItem(item);
+                          setRestockQtyToAdd('10');
+                          setRestockCostPrice(item.costPriceUsd ? (item.costPriceUsd / 100).toFixed(2) : '');
+                          setRestockSellingPrice(item.sellingPriceUsd ? (item.sellingPriceUsd / 100).toFixed(2) : '');
+                        }}
+                        className={`py-1.5 px-2.5 text-xs font-bold rounded-xl flex items-center gap-1 transition-colors shadow-xs ${
+                          isLow
+                            ? 'bg-rose-600 hover:bg-rose-700 text-white font-black'
+                            : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700'
+                        }`}
+                        title="Auto Restock this item"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>+ Restock</span>
+                      </button>
 
-                  {/* Stepper Count (Red background when Low) */}
-                  <div
-                    className={`flex items-center border rounded-xl p-1 gap-1 ${
-                      isLow
-                        ? 'bg-rose-100/80 border-rose-300'
-                        : 'bg-slate-100 border-slate-200'
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => handleAdjustQty(item, -1)}
-                      className="w-7 h-7 rounded-lg bg-white active:bg-slate-200 text-slate-700 font-bold flex items-center justify-center shadow-xs text-sm"
-                      title="Decrease Quantity"
-                    >
-                      <Minus className="w-3.5 h-3.5" />
-                    </button>
+                      {/* Stepper Count (Red background when Low) */}
+                      <div
+                        className={`flex items-center border rounded-xl p-1 gap-1 ${
+                          isLow
+                            ? 'bg-rose-100/80 border-rose-300'
+                            : 'bg-slate-100 border-slate-200'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleAdjustQty(item, -1)}
+                          className="w-7 h-7 rounded-lg bg-white active:bg-slate-200 text-slate-700 font-bold flex items-center justify-center shadow-xs text-sm"
+                          title="Decrease Quantity"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
 
+                        <span
+                          className={`w-10 text-center font-mono text-xs sm:text-sm ${
+                            isLow ? 'font-black text-rose-800' : 'font-black text-slate-900'
+                          }`}
+                        >
+                          {currentQty}
+                        </span>
+
+                        <button
+                          type="button"
+                          onClick={() => handleAdjustQty(item, 1)}
+                          className="w-7 h-7 rounded-lg bg-white active:bg-slate-200 text-slate-700 font-bold flex items-center justify-center shadow-xs text-sm"
+                          title="Increase Quantity"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => handleStartEdit(item)}
+                        className="p-2 text-slate-400 hover:text-slate-700 rounded-lg"
+                        title="Edit item & alert threshold"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+
+                      {confirmDeleteId === item.id ? (
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(item.id)}
+                            className="px-2 py-1 bg-rose-600 text-white rounded-lg text-[10px] font-bold"
+                          >
+                            Remove
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-1.5 py-1 bg-slate-100 text-slate-600 rounded-lg text-[10px] font-bold"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(item.id)}
+                          className="p-2 text-slate-400 hover:text-rose-600 rounded-lg"
+                          title="Delete item"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </>
+                  ) : (
                     <span
-                      className={`w-10 text-center font-mono text-xs sm:text-sm ${
-                        isLow ? 'font-black text-rose-800' : 'font-black text-slate-900'
+                      className={`px-2.5 py-1 rounded-xl border font-mono text-xs font-black ${
+                        isLow
+                          ? 'bg-rose-100 border-rose-300 text-rose-800'
+                          : 'bg-slate-100 border-slate-200 text-slate-700'
                       }`}
                     >
-                      {currentQty}
+                      {currentQty} {item.unit}
                     </span>
-
-                    <button
-                      type="button"
-                      onClick={() => handleAdjustQty(item, 1)}
-                      className="w-7 h-7 rounded-lg bg-white active:bg-slate-200 text-slate-700 font-bold flex items-center justify-center shadow-xs text-sm"
-                      title="Increase Quantity"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => handleStartEdit(item)}
-                    className="p-2 text-slate-400 hover:text-slate-700 rounded-lg"
-                    title="Edit item & alert threshold"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                  </button>
-
-                  {confirmDeleteId === item.id ? (
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => handleDelete(item.id)}
-                        className="px-2 py-1 bg-rose-600 text-white rounded-lg text-[10px] font-bold"
-                      >
-                        Remove
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteId(null)}
-                        className="px-1.5 py-1 bg-slate-100 text-slate-600 rounded-lg text-[10px] font-bold"
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmDeleteId(item.id)}
-                      className="p-2 text-slate-400 hover:text-rose-600 rounded-lg"
-                      title="Delete item"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
                   )}
                 </div>
               </div>
@@ -689,7 +735,7 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
       {/* ------------------------------------------------------------- */}
       {/* 1. AUTO-RESTOCK & QUANTITY CALCULATION MODAL */}
       {/* ------------------------------------------------------------- */}
-      {restockTargetItem && (
+      {canManageStock && restockTargetItem && (
         <div
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
           id="auto-restock-modal-backdrop"
@@ -872,7 +918,7 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
       {/* ------------------------------------------------------------- */}
       {/* 2. ADD / EDIT STOCK ITEM MODAL WITH CUSTOM LOW-STOCK THRESHOLD */}
       {/* ------------------------------------------------------------- */}
-      {isAddModalOpen && (
+      {canManageStock && isAddModalOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
           id="add-stock-modal-backdrop"
@@ -1121,13 +1167,15 @@ export const StockView: React.FC<StockViewProps> = ({ t, onOpenSaleWithItem }) =
       {/* ------------------------------------------------------------- */}
       {/* 3. CAMERA BARCODE SCANNER MODAL */}
       {/* ------------------------------------------------------------- */}
-      <BarcodeScannerModal
-        isOpen={isScannerOpen}
-        onClose={() => setIsScannerOpen(false)}
-        onScan={handleBarcodeScanned}
-        title="Scan Stock Barcode"
-        subtitle="Point camera at product barcode to add or auto-restock"
-      />
+      {canManageStock && (
+        <BarcodeScannerModal
+          isOpen={isScannerOpen}
+          onClose={() => setIsScannerOpen(false)}
+          onScan={handleBarcodeScanned}
+          title="Scan Stock Barcode"
+          subtitle="Point camera at product barcode to add or auto-restock"
+        />
+      )}
     </div>
   );
 };

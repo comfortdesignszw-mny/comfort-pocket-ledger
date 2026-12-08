@@ -102,6 +102,10 @@ export async function syncWithServer(): Promise<boolean> {
     const pullResult = await apiSyncPull();
     hydrateFromSyncPull(pullResult);
 
+    if (typeof window !== 'undefined' && pullResult.notifications) {
+      window.dispatchEvent(new CustomEvent('pocket-ledger:notifications-updated'));
+    }
+
     emitSyncState({
       status: 'synced',
       lastSyncedAt: pullResult.syncedAt,

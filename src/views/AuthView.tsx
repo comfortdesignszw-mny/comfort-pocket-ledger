@@ -19,6 +19,7 @@ import {
   LogOut,
   WifiOff,
   CheckCircle2,
+  Mail,
 } from 'lucide-react';
 import type { SupportedLanguage, Tenant, StaffUser } from '../types';
 import { apiLogin, apiSignupTenant, apiChangePin, clearAuthToken } from '../db/api';
@@ -59,6 +60,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
   const [businessName, setBusinessName] = useState('');
   const [address, setAddress] = useState('');
   const [phoneWhatsapp, setPhoneWhatsapp] = useState('');
+  const [email, setEmail] = useState('');
   const [city, setCity] = useState('Harare');
   const [adminDisplayName, setAdminDisplayName] = useState('');
   const [adminUsername, setAdminUsername] = useState('');
@@ -139,6 +141,7 @@ export const AuthView: React.FC<AuthViewProps> = ({
         businessName: businessName.trim(),
         address: address.trim(),
         phoneWhatsapp: phoneWhatsapp.trim(),
+        email: email.trim(),
         city: city.trim() || 'Harare',
         adminUsername: adminUsername.trim(),
         adminDisplayName: adminDisplayName.trim() || adminUsername.trim(),
@@ -506,6 +509,23 @@ export const AuthView: React.FC<AuthViewProps> = ({
                     />
                     <Phone className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
                   </div>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-bold text-slate-700 block mb-1">
+                  Business Email (Optional — for Letterhead & PDFs)
+                </label>
+                <div className="relative">
+                  <input
+                    type="email"
+                    id="signup-email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="accounts@yourbusiness.com"
+                    className="w-full pl-9 pr-3 py-2.5 border border-slate-300 rounded-xl text-sm text-slate-900"
+                  />
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
                 </div>
               </div>
 

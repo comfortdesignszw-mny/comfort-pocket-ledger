@@ -62,7 +62,9 @@ interface TenantRow {
   business_name: string;
   address: string;
   phone_whatsapp: string;
+  email?: string;
   city: string;
+  logo_data_url?: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -360,6 +362,24 @@ function createDbClient(env: CloudflareEnv) {
   };
 }
 
+function validateLogoDataUrl(raw: unknown): { ok: true; value: string | null } | { ok: false; error: string } {
+  if (raw === undefined || raw === null || raw === '') {
+    return { ok: true, value: null };
+  }
+  if (typeof raw !== 'string') {
+    return { ok: false, error: 'Logo must be a valid image' };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: null };
+  if (trimmed.length > 380_000) {
+    return { ok: false, error: 'Company logo image is too large (max ~280KB)' };
+  }
+  if (!/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    return { ok: false, error: 'Logo must be a PNG, JPEG, or WebP image' };
+  }
+  return { ok: true, value: trimmed };
+}
+
 function serializeTenant(row: TenantRow) {
   return {
     id: row.id,
@@ -367,7 +387,9 @@ function serializeTenant(row: TenantRow) {
     businessName: row.business_name,
     address: row.address,
     phoneWhatsapp: row.phone_whatsapp,
+    email: row.email || '',
     city: row.city,
+    logoDataUrl: row.logo_data_url || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -398,6 +420,85 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   }
 
   const db = createDbClient(env);
+
+  async function ensureSchemaEvolution(): Promise<void> {
+    const safeExec = async (sql: string) => {
+      try {
+        await db.run(sql);
+      } catch {
+        // Ignore if column/table/index already exists
+      }
+    };
+    await safeExec(`ALTER TABLE tenants ADD COLUMN email TEXT NOT NULL DEFAULT ''`);
+    await safeExec(`ALTER TABLE tenants ADD COLUMN logo_data_url TEXT`);
+    await safeExec(`CREATE TABLE IF NOT EXISTS workspace_notifications (
+      id TEXT PRIMARY KEY,
+      tenant_id TEXT NOT NULL,
+      tx_id TEXT NOT NULL,
+      event_type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      actor_user_id TEXT NOT NULL,
+      actor_name TEXT NOT NULL,
+      amount_usd INTEGER NOT NULL DEFAULT 0,
+      payment_method TEXT,
+      details_json TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    )`);
+    await safeExec(`CREATE INDEX IF NOT EXISTS idx_notifications_tenant ON workspace_notifications(tenant_id, created_at DESC)`);
+    await safeExec(`CREATE TABLE IF NOT EXISTS notification_reads (
+      notification_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      tenant_id TEXT NOT NULL,
+      read_at INTEGER NOT NULL,
+      PRIMARY KEY (notification_id, user_id)
+    )`);
+    await safeExec(`CREATE INDEX IF NOT EXISTS idx_notification_reads_user ON notification_reads(user_id, tenant_id)`);
+  }
+
+  async function writeWorkspaceNotification(params: {
+    tenantId: string;
+    txId: string;
+    eventType: 'sale' | 'expense' | 'credit_sale' | 'debt_repayment' | 'reversal' | 'edit_request';
+    title: string;
+    message: string;
+    actorUserId: string;
+    actorName: string;
+    amountUsd: number;
+    paymentMethod?: string | null;
+    details: Record<string, unknown>;
+    createdAt?: number;
+  }) {
+    const insertSql = `INSERT INTO workspace_notifications (
+      id, tenant_id, tx_id, event_type, title, message,
+      actor_user_id, actor_name, amount_usd, payment_method, details_json, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+    const values: SqlParam[] = [
+      generateId('ntf'),
+      params.tenantId,
+      params.txId,
+      params.eventType,
+      params.title,
+      params.message,
+      params.actorUserId,
+      params.actorName,
+      Math.round(params.amountUsd),
+      params.paymentMethod || null,
+      JSON.stringify(params.details),
+      params.createdAt || Date.now(),
+    ];
+    try {
+      await db.run(insertSql, values);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message.toLowerCase() : '';
+      if (msg.includes('no such table') || msg.includes('no such column') || msg.includes('has no column')) {
+        await ensureSchemaEvolution();
+        await db.run(insertSql, values);
+      } else {
+        throw err;
+      }
+    }
+  }
 
   async function writeAuditLog(params: {
     tenantId: string;
@@ -487,7 +588,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     // 2. Admin Tenant Signup
     if (method === 'POST' && path === '/api/auth/signup-tenant') {
       const body = (await request.json()) as Record<string, unknown>;
-      const { businessName, address, phoneWhatsapp, city, adminUsername, adminDisplayName, pin } = body;
+      const { businessName, address, phoneWhatsapp, email, city, logoDataUrl, adminUsername, adminDisplayName, pin } = body;
 
       if (typeof businessName !== 'string' || !businessName.trim()) {
         return json({ error: 'Business Name is required' }, 400);
@@ -503,6 +604,10 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       }
       if (typeof pin !== 'string' || !/^\d{4}$/.test(pin)) {
         return json({ error: 'PIN must be exactly 4 numeric digits' }, 400);
+      }
+      const logoCheck = validateLogoDataUrl(logoDataUrl);
+      if (logoCheck.ok === false) {
+        return json({ error: logoCheck.error }, 400);
       }
 
       const cleanBizName = businessName.trim();
@@ -532,21 +637,33 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         typeof adminDisplayName === 'string' && adminDisplayName.trim()
           ? adminDisplayName.trim()
           : adminUsername.trim();
+      const cleanEmail = typeof email === 'string' ? email.trim() : '';
 
-      await db.run(
-        `INSERT INTO tenants (id, workspace_code, business_name, address, phone_whatsapp, city, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          tenantId,
-          workspaceCode,
-          cleanBizName,
-          address.trim(),
-          phoneWhatsapp.trim(),
-          typeof city === 'string' && city.trim() ? city.trim() : 'Harare',
-          now,
-          now,
-        ]
-      );
+      const insertTenantSql = `INSERT INTO tenants (id, workspace_code, business_name, address, phone_whatsapp, email, city, logo_data_url, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+      const insertTenantParams: SqlParam[] = [
+        tenantId,
+        workspaceCode,
+        cleanBizName,
+        address.trim(),
+        phoneWhatsapp.trim(),
+        cleanEmail,
+        typeof city === 'string' && city.trim() ? city.trim() : 'Harare',
+        logoCheck.value,
+        now,
+        now,
+      ];
+      try {
+        await db.run(insertTenantSql, insertTenantParams);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (msg.includes('no such column') || msg.includes('has no column')) {
+          await ensureSchemaEvolution();
+          await db.run(insertTenantSql, insertTenantParams);
+        } else {
+          throw err;
+        }
+      }
 
       const pinHash = await hashPinPbkdf2(pin);
       await db.run(
@@ -670,21 +787,41 @@ export async function onRequest(context: PagesContext): Promise<Response> {
 
     if (method === 'PUT' && path === '/api/tenant') {
       if (authUser.role !== 'admin') return json({ error: 'Admin permission required' }, 403);
-      const { businessName, address, phoneWhatsapp, city } = (await request.json()) as Record<string, unknown>;
+      const { businessName, address, phoneWhatsapp, email, city, logoDataUrl } = (await request.json()) as Record<string, unknown>;
       if (typeof businessName !== 'string' || !businessName.trim()) {
         return json({ error: 'Business Name is required' }, 400);
       }
-      await db.run(
-        `UPDATE tenants SET business_name = ?, address = ?, phone_whatsapp = ?, city = ?, updated_at = ? WHERE id = ?`,
-        [
-          businessName.trim(),
-          typeof address === 'string' ? address.trim() : '',
-          typeof phoneWhatsapp === 'string' ? phoneWhatsapp.trim() : '',
-          typeof city === 'string' && city.trim() ? city.trim() : 'Harare',
-          Date.now(),
-          authUser.tenantId,
-        ]
-      );
+      const logoCheck = logoDataUrl !== undefined ? validateLogoDataUrl(logoDataUrl) : null;
+      if (logoCheck && logoCheck.ok === false) {
+        return json({ error: logoCheck.error }, 400);
+      }
+
+      const updateParams: SqlParam[] = [
+        businessName.trim(),
+        typeof address === 'string' ? address.trim() : '',
+        typeof phoneWhatsapp === 'string' ? phoneWhatsapp.trim() : '',
+        typeof email === 'string' ? email.trim() : '',
+        typeof city === 'string' && city.trim() ? city.trim() : 'Harare',
+      ];
+      let updateSql = `UPDATE tenants SET business_name = ?, address = ?, phone_whatsapp = ?, email = ?, city = ?, updated_at = ? WHERE id = ?`;
+      if (logoCheck && logoCheck.ok) {
+        updateSql = `UPDATE tenants SET business_name = ?, address = ?, phone_whatsapp = ?, email = ?, city = ?, logo_data_url = ?, updated_at = ? WHERE id = ?`;
+        updateParams.push(logoCheck.value);
+      }
+      updateParams.push(Date.now(), authUser.tenantId);
+
+      try {
+        await db.run(updateSql, updateParams);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (msg.includes('no such column') || msg.includes('has no column')) {
+          await ensureSchemaEvolution();
+          await db.run(updateSql, updateParams);
+        } else {
+          throw err;
+        }
+      }
+
       await writeAuditLog({
         tenantId: authUser.tenantId,
         actorUserId: authUser.userId,
@@ -846,18 +983,31 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         acceptedIds.debtors.push(id);
       }
 
+      // 2. Stock Items (RBAC: Only Admin and Supervisor have full CRUD; Sales Reps are read-only)
       for (const s of body.stockItems || []) {
         const id = String(s.id || '');
         if (!id || typeof s.name !== 'string' || !s.name.trim()) continue;
+        if (authUser.role === 'sales_rep') {
+          rejectedReasons.push({
+            entity: 'stock_item',
+            id,
+            reason: 'Sales Reps have view-only inventory permissions.',
+          });
+          continue;
+        }
         const existing = await db.get<{ id: string; tenant_id: string }>(
           'SELECT id, tenant_id FROM stock_items WHERE id = ?',
           [id]
         );
         if (existing && existing.tenant_id !== authUser.tenantId) continue;
+
+        const canDeleteStock = authUser.role === 'admin' || authUser.role === 'supervisor';
+        const deletedAt = canDeleteStock && typeof s.deletedAt === 'number' ? s.deletedAt : null;
+
         if (!existing) {
           await db.run(
-            `INSERT INTO stock_items (id, tenant_id, name, barcode, unit, cost_price_usd, selling_price_usd, quantity_on_hand, low_stock_threshold, last_restocked_at, category, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO stock_items (id, tenant_id, name, barcode, unit, cost_price_usd, selling_price_usd, quantity_on_hand, low_stock_threshold, last_restocked_at, category, updated_at, deleted_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               id,
               authUser.tenantId,
@@ -871,12 +1021,13 @@ export async function onRequest(context: PagesContext): Promise<Response> {
               typeof s.lastRestockedAt === 'number' ? s.lastRestockedAt : now,
               typeof s.category === 'string' ? s.category : null,
               now,
+              deletedAt,
             ]
           );
         } else {
           await db.run(
             `UPDATE stock_items SET name = ?, barcode = ?, unit = ?, cost_price_usd = ?, selling_price_usd = ?,
-             quantity_on_hand = ?, low_stock_threshold = ?, last_restocked_at = ?, category = ?, updated_at = ?
+             quantity_on_hand = ?, low_stock_threshold = ?, last_restocked_at = ?, category = ?, updated_at = ?, deleted_at = COALESCE(?, deleted_at)
              WHERE id = ? AND tenant_id = ?`,
             [
               s.name.trim(),
@@ -889,6 +1040,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
               typeof s.lastRestockedAt === 'number' ? s.lastRestockedAt : now,
               typeof s.category === 'string' ? s.category : null,
               now,
+              deletedAt,
               id,
               authUser.tenantId,
             ]
@@ -915,7 +1067,14 @@ export async function onRequest(context: PagesContext): Promise<Response> {
             continue;
           }
           if (authUser.role !== 'admin') {
-            rejectedReasons.push({ entity: 'transaction', id, reason: 'Edit restricted to Admin or approved Supervisor request' });
+            rejectedReasons.push({
+              entity: 'transaction',
+              id,
+              reason:
+                authUser.role === 'sales_rep'
+                  ? 'Sales Rep transactions are immutable once recorded.'
+                  : 'Supervisors must submit an Edit Request for Admin approval.',
+            });
             continue;
           }
           await db.run(
@@ -940,6 +1099,13 @@ export async function onRequest(context: PagesContext): Promise<Response> {
             ]
           );
         } else {
+          const txCreatedAt = typeof tx.createdAt === 'number' ? tx.createdAt : now;
+          const debtorIdVal = typeof tx.debtorId === 'string' ? tx.debtorId : null;
+          const descVal = typeof tx.description === 'string' ? tx.description : null;
+          const catVal = typeof tx.category === 'string' ? tx.category : null;
+          const notesVal = typeof tx.notes === 'string' ? tx.notes : null;
+          const itemsArr = Array.isArray(tx.items) ? tx.items : null;
+
           await db.run(
             `INSERT INTO transactions (
                id, tenant_id, created_by_user_id, created_by_name, type, amount_usd,
@@ -953,19 +1119,96 @@ export async function onRequest(context: PagesContext): Promise<Response> {
               authUser.displayName,
               txType,
               amountUsd,
-              typeof tx.description === 'string' ? tx.description : null,
-              typeof tx.category === 'string' ? tx.category : null,
+              descVal,
+              catVal,
               payMethod,
-              typeof tx.debtorId === 'string' ? tx.debtorId : null,
+              debtorIdVal,
               typeof tx.stockItemId === 'string' ? tx.stockItemId : null,
               typeof tx.quantitySold === 'number' ? tx.quantitySold : null,
               typeof tx.unitPriceUsd === 'number' ? tx.unitPriceUsd : null,
-              Array.isArray(tx.items) ? JSON.stringify(tx.items) : null,
-              typeof tx.notes === 'string' ? tx.notes : null,
-              typeof tx.createdAt === 'number' ? tx.createdAt : now,
+              itemsArr ? JSON.stringify(itemsArr) : null,
+              notesVal,
+              txCreatedAt,
               now,
             ]
           );
+
+          // Atomically decrement sold stock quantities on new sales (especially for Sales Reps)
+          if (txType === 'sale') {
+            if (itemsArr && itemsArr.length > 0) {
+              for (const li of itemsArr as Array<{ stockItemId?: string; quantity?: number }>) {
+                if (li.stockItemId && typeof li.quantity === 'number' && li.quantity > 0) {
+                  await db.run(
+                    'UPDATE stock_items SET quantity_on_hand = MAX(0, quantity_on_hand - ?), updated_at = ? WHERE id = ? AND tenant_id = ?',
+                    [li.quantity, now, li.stockItemId, authUser.tenantId]
+                  );
+                }
+              }
+            } else if (typeof tx.stockItemId === 'string' && typeof tx.quantitySold === 'number' && tx.quantitySold > 0) {
+              await db.run(
+                'UPDATE stock_items SET quantity_on_hand = MAX(0, quantity_on_hand - ?), updated_at = ? WHERE id = ? AND tenant_id = ?',
+                [tx.quantitySold, now, tx.stockItemId, authUser.tenantId]
+              );
+            }
+          }
+
+          let debtorName: string | null = null;
+          if (debtorIdVal) {
+            const deb = await db.get<{ name: string }>(
+              'SELECT name FROM debtors WHERE id = ? AND tenant_id = ?',
+              [debtorIdVal, authUser.tenantId]
+            );
+            debtorName = deb?.name || null;
+          }
+          const amtText = `$${(amountUsd / 100).toFixed(2)}`;
+          const eventType =
+            txType === 'expense' ? 'expense' : payMethod === 'credit' ? 'credit_sale' : 'sale';
+          const title =
+            eventType === 'expense'
+              ? `Expense by ${authUser.displayName} (${amtText})`
+              : eventType === 'credit_sale'
+              ? `Credit Sale by ${authUser.displayName} (${amtText})`
+              : `New Sale by ${authUser.displayName} (${amtText})`;
+          const itemSummary =
+            itemsArr && itemsArr.length > 0
+              ? (itemsArr as Array<{ name?: string; quantity?: number }>)
+                  .map((i) => `${i.quantity || 1}x ${i.name || 'Item'}`)
+                  .join(', ')
+              : descVal || catVal || 'Transaction';
+          const message =
+            eventType === 'expense'
+              ? `${authUser.displayName} recorded an expense of ${amtText} (${catVal || 'Expense'}): ${itemSummary}`
+              : eventType === 'credit_sale'
+              ? `${authUser.displayName} recorded a CREDIT sale of ${amtText}${debtorName ? ` for ${debtorName}` : ''}: ${itemSummary}`
+              : `${authUser.displayName} recorded a ${payMethod.toUpperCase()} sale of ${amtText}: ${itemSummary}`;
+
+          await writeWorkspaceNotification({
+            tenantId: authUser.tenantId,
+            txId: id,
+            eventType,
+            title,
+            message,
+            actorUserId: authUser.userId,
+            actorName: authUser.displayName,
+            amountUsd,
+            paymentMethod: payMethod,
+            createdAt: txCreatedAt,
+            details: {
+              txId: id,
+              type: txType,
+              amountUsd,
+              paymentMethod: payMethod,
+              category: catVal,
+              description: descVal,
+              debtorId: debtorIdVal,
+              debtorName,
+              items: itemsArr || undefined,
+              notes: notesVal,
+              actorUserId: authUser.userId,
+              actorName: authUser.displayName,
+              createdAt: txCreatedAt,
+            },
+          });
         }
         acceptedIds.transactions.push(id);
       }
@@ -984,11 +1227,44 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           acceptedIds.debtorPayments.push(id);
           continue;
         }
+        const payCreatedAt = typeof p.createdAt === 'number' ? p.createdAt : now;
+        const payNotes = typeof p.notes === 'string' ? p.notes : null;
         await db.run(
           `INSERT INTO debtor_payments (id, tenant_id, debtor_id, created_by_user_id, created_by_name, amount_usd, notes, created_at, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [id, authUser.tenantId, debtorId, authUser.userId, authUser.displayName, amountUsd, typeof p.notes === 'string' ? p.notes : null, typeof p.createdAt === 'number' ? p.createdAt : now, now]
+          [id, authUser.tenantId, debtorId, authUser.userId, authUser.displayName, amountUsd, payNotes, payCreatedAt, now]
         );
+        const deb = await db.get<{ name: string }>(
+          'SELECT name FROM debtors WHERE id = ? AND tenant_id = ?',
+          [debtorId, authUser.tenantId]
+        );
+        const debtorName = deb?.name || 'Credit Customer';
+        const amtText = `$${(amountUsd / 100).toFixed(2)}`;
+        await writeWorkspaceNotification({
+          tenantId: authUser.tenantId,
+          txId: id,
+          eventType: 'debt_repayment',
+          title: `Credit Repayment by ${authUser.displayName} (${amtText})`,
+          message: `${authUser.displayName} collected ${amtText} credit repayment from ${debtorName}`,
+          actorUserId: authUser.userId,
+          actorName: authUser.displayName,
+          amountUsd,
+          paymentMethod: 'cash',
+          createdAt: payCreatedAt,
+          details: {
+            txId: id,
+            type: 'debt_repayment',
+            amountUsd,
+            paymentMethod: 'cash',
+            debtorId,
+            debtorName,
+            description: `Debt Repayment from ${debtorName}`,
+            notes: payNotes,
+            actorUserId: authUser.userId,
+            actorName: authUser.displayName,
+            createdAt: payCreatedAt,
+          },
+        });
         acceptedIds.debtorPayments.push(id);
       }
 
@@ -1125,6 +1401,44 @@ export async function onRequest(context: PagesContext): Promise<Response> {
               [authUser.tenantId]
             );
 
+      let notifRows: Array<Record<string, unknown>> = [];
+      if (authUser.role !== 'sales_rep') {
+        const notifSql = `SELECT n.*, CASE WHEN r.notification_id IS NOT NULL THEN 1 ELSE 0 END AS is_read
+           FROM workspace_notifications n
+           LEFT JOIN notification_reads r
+             ON r.notification_id = n.id AND r.user_id = ?
+           WHERE n.tenant_id = ?
+           ORDER BY n.created_at DESC
+           LIMIT 60`;
+        try {
+          notifRows = await db.all<Record<string, unknown>>(notifSql, [authUser.userId, authUser.tenantId]);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message.toLowerCase() : '';
+          if (msg.includes('no such table')) {
+            await ensureSchemaEvolution();
+            notifRows = await db.all<Record<string, unknown>>(notifSql, [authUser.userId, authUser.tenantId]);
+          } else {
+            throw err;
+          }
+        }
+      }
+
+      const notifications = notifRows.map((n) => ({
+        id: n.id,
+        tenantId: n.tenant_id,
+        txId: n.tx_id,
+        eventType: n.event_type,
+        title: n.title,
+        message: n.message,
+        actorUserId: n.actor_user_id,
+        actorName: n.actor_name,
+        amountUsd: n.amount_usd,
+        paymentMethod: n.payment_method,
+        details: n.details_json ? JSON.parse(String(n.details_json)) : {},
+        isRead: n.is_read === 1,
+        createdAt: n.created_at,
+      }));
+
       return json({
         syncedAt: Date.now(),
         tenant: tenantRow ? serializeTenant(tenantRow) : null,
@@ -1233,7 +1547,132 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           reviewedAt: er.reviewed_at,
         })),
         staffUsers: staffUsers.map(serializeUser),
+        notifications,
       });
+    }
+
+    const delStockMatch = path.match(/^\/api\/stock\/([^/]+)$/);
+    if (method === 'DELETE' && delStockMatch) {
+      if (authUser.role !== 'admin' && authUser.role !== 'supervisor') {
+        return json({ error: 'Supervisor or Admin permission required' }, 403);
+      }
+      const stockId = decodeURIComponent(delStockMatch[1]);
+      const now = Date.now();
+      const res = await db.run(
+        'UPDATE stock_items SET deleted_at = ?, updated_at = ? WHERE id = ? AND tenant_id = ?',
+        [now, now, stockId, authUser.tenantId]
+      );
+      if (res.changes === 0) return json({ error: 'Stock item not found' }, 404);
+      await writeAuditLog({
+        tenantId: authUser.tenantId,
+        actorUserId: authUser.userId,
+        actorName: authUser.displayName,
+        action: 'STOCK_DELETED',
+        targetType: 'stock_item',
+        targetId: stockId,
+        details: `Stock item removed by ${authUser.role}`,
+      });
+      return json({ ok: true });
+    }
+
+    if (method === 'GET' && path === '/api/notifications') {
+      if (authUser.role !== 'admin' && authUser.role !== 'supervisor') {
+        return json({ error: 'Permission denied' }, 403);
+      }
+      const notifSql = `SELECT n.*, CASE WHEN r.notification_id IS NOT NULL THEN 1 ELSE 0 END AS is_read
+         FROM workspace_notifications n
+         LEFT JOIN notification_reads r
+           ON r.notification_id = n.id AND r.user_id = ?
+         WHERE n.tenant_id = ?
+         ORDER BY n.created_at DESC
+         LIMIT 60`;
+      let rows: Array<Record<string, unknown>> = [];
+      try {
+        rows = await db.all<Record<string, unknown>>(notifSql, [authUser.userId, authUser.tenantId]);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (msg.includes('no such table')) {
+          await ensureSchemaEvolution();
+          rows = await db.all<Record<string, unknown>>(notifSql, [authUser.userId, authUser.tenantId]);
+        } else {
+          throw err;
+        }
+      }
+      return json({
+        notifications: rows.map((n) => ({
+          id: n.id,
+          tenantId: n.tenant_id,
+          txId: n.tx_id,
+          eventType: n.event_type,
+          title: n.title,
+          message: n.message,
+          actorUserId: n.actor_user_id,
+          actorName: n.actor_name,
+          amountUsd: n.amount_usd,
+          paymentMethod: n.payment_method,
+          details: n.details_json ? JSON.parse(String(n.details_json)) : {},
+          isRead: n.is_read === 1,
+          createdAt: n.created_at,
+        })),
+      });
+    }
+
+    if (method === 'POST' && path === '/api/notifications/read-all') {
+      if (authUser.role !== 'admin' && authUser.role !== 'supervisor') {
+        return json({ error: 'Permission denied' }, 403);
+      }
+      const now = Date.now();
+      let rows: Array<{ id: string }> = [];
+      try {
+        rows = await db.all<{ id: string }>(
+          'SELECT id FROM workspace_notifications WHERE tenant_id = ?',
+          [authUser.tenantId]
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (msg.includes('no such table')) {
+          await ensureSchemaEvolution();
+          rows = [];
+        } else {
+          throw err;
+        }
+      }
+      for (const r of rows) {
+        await db.run(
+          `INSERT OR IGNORE INTO notification_reads (notification_id, user_id, tenant_id, read_at)
+           VALUES (?, ?, ?, ?)`,
+          [r.id, authUser.userId, authUser.tenantId, now]
+        );
+      }
+      return json({ ok: true });
+    }
+
+    const readNotifMatch = path.match(/^\/api\/notifications\/([^/]+)\/read$/);
+    if (method === 'POST' && readNotifMatch) {
+      if (authUser.role !== 'admin' && authUser.role !== 'supervisor') {
+        return json({ error: 'Permission denied' }, 403);
+      }
+      const notifId = decodeURIComponent(readNotifMatch[1]);
+      try {
+        await db.run(
+          `INSERT OR IGNORE INTO notification_reads (notification_id, user_id, tenant_id, read_at)
+           VALUES (?, ?, ?, ?)`,
+          [notifId, authUser.userId, authUser.tenantId, Date.now()]
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (msg.includes('no such table')) {
+          await ensureSchemaEvolution();
+          await db.run(
+            `INSERT OR IGNORE INTO notification_reads (notification_id, user_id, tenant_id, read_at)
+             VALUES (?, ?, ?, ?)`,
+            [notifId, authUser.userId, authUser.tenantId, Date.now()]
+          );
+        } else {
+          throw err;
+        }
+      }
+      return json({ ok: true });
     }
 
     const revMatch = path.match(/^\/api\/transactions\/([^/]+)\/reverse$/);
@@ -1297,6 +1736,27 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         targetType: 'transaction',
         targetId: txId,
         details: `Reversed $${(tx.amount_usd / 100).toFixed(2)}: ${cleanReason}`,
+      });
+      await writeWorkspaceNotification({
+        tenantId: authUser.tenantId,
+        txId,
+        eventType: 'reversal',
+        title: `Sale Reversed by ${authUser.displayName} ($${(tx.amount_usd / 100).toFixed(2)})`,
+        message: `${authUser.displayName} reversed a ${tx.type} of $${(tx.amount_usd / 100).toFixed(2)}. Reason: ${cleanReason}`,
+        actorUserId: authUser.userId,
+        actorName: authUser.displayName,
+        amountUsd: tx.amount_usd,
+        paymentMethod: null,
+        createdAt: now,
+        details: {
+          txId,
+          type: tx.type,
+          amountUsd: tx.amount_usd,
+          reason: cleanReason,
+          actorUserId: authUser.userId,
+          actorName: authUser.displayName,
+          createdAt: now,
+        },
       });
       return json({ ok: true, reversedAt: now });
     }
@@ -1378,6 +1838,29 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         targetType: 'transaction',
         targetId: transactionId,
         details: `Requested edit to $${(Math.round(proposedAmountUsd) / 100).toFixed(2)}: ${reason.trim()}`,
+      });
+      await writeWorkspaceNotification({
+        tenantId: authUser.tenantId,
+        txId: transactionId,
+        eventType: 'edit_request',
+        title: `Edit Request from ${authUser.displayName} ($${(Math.round(proposedAmountUsd) / 100).toFixed(2)})`,
+        message: `${authUser.displayName} requested Admin approval to edit a transaction to $${(Math.round(proposedAmountUsd) / 100).toFixed(2)}. Reason: ${reason.trim()}`,
+        actorUserId: authUser.userId,
+        actorName: authUser.displayName,
+        amountUsd: Math.round(proposedAmountUsd),
+        paymentMethod: payMethod,
+        createdAt: now,
+        details: {
+          txId: transactionId,
+          editRequestId: reqId,
+          amountUsd: Math.round(proposedAmountUsd),
+          paymentMethod: payMethod,
+          description: typeof proposedDescription === 'string' ? proposedDescription : null,
+          reason: reason.trim(),
+          actorUserId: authUser.userId,
+          actorName: authUser.displayName,
+          createdAt: now,
+        },
       });
       return json({ ok: true, id: reqId }, 201);
     }
