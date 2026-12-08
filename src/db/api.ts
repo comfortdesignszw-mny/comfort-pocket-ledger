@@ -53,7 +53,8 @@ async function apiFetch<T>(url: string, options: RequestInit = {}): Promise<T> {
 
   const data = (await res.json().catch(() => ({}))) as T & { error?: string; code?: string };
   if (!res.ok) {
-    const err = new Error(data.error || `Request failed (${res.status})`) as Error & {
+    const fallback = res.statusText ? `Request failed (${res.status} ${res.statusText})` : `Request failed (${res.status})`;
+    const err = new Error(data.error || fallback) as Error & {
       status?: number;
       code?: string;
     };
