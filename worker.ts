@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  *
  * Cloudflare Workers Entrypoint (Workers + Static Assets + Scheduled Cron)
- * Routes `/api/*` requests directly to the D1/R2 API handler before static assets,
+ * Routes `/api/*` requests directly to the D1 API handler before static assets,
  * serves `./dist` + SPA fallback via `env.ASSETS`, and runs scheduled daily retention
  * maintenance for `workspace_notifications` and `audit_logs`.
  */

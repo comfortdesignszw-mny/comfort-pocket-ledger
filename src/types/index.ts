@@ -16,8 +16,6 @@ export interface Tenant {
   phoneWhatsapp: string;
   email?: string;
   city: string;
-  logoKey?: string | null;
-  logoUrl?: string | null;
   logoDataUrl?: string | null;
   createdAt: number;
   updatedAt?: number;

@@ -7,7 +7,6 @@
  *
  * Bindings & Secrets supported:
  * - D1: env.MY_DATABASE_BINDING / env.DB, or REST via CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN + D1_DATABASE_ID/NAME
- * - R2: env.LOGOS_BUCKET / env.R2_BUCKET / env.MY_R2_BUCKET, or REST via CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN + CLOUDFLARE_R2_BUCKET_NAME
  * - Auth: SESSION_SECRET (or AUTH_TOKEN_SECRET)
  * - Retention: NOTIFICATION_RETENTION_DAYS (90-180, default 90), AUDIT_LOG_RETENTION_DAYS (90-365, default 180)
  */
@@ -26,34 +25,14 @@ interface D1DatabaseLike {
   prepare(query: string): D1PreparedStatementLike;
 }
 
-interface R2ObjectBodyLike {
-  arrayBuffer(): Promise<ArrayBuffer>;
-  httpMetadata?: { contentType?: string };
-}
-
-interface R2BucketLike {
-  put(
-    key: string,
-    value: ArrayBuffer | Uint8Array | string,
-    options?: { httpMetadata?: { contentType?: string } }
-  ): Promise<unknown>;
-  get(key: string): Promise<R2ObjectBodyLike | null>;
-  delete(keys: string | string[]): Promise<void>;
-}
-
 export interface CloudflareEnv {
   MY_DATABASE_BINDING?: D1DatabaseLike;
   DB?: D1DatabaseLike;
-  LOGOS_BUCKET?: R2BucketLike;
-  R2_BUCKET?: R2BucketLike;
-  MY_R2_BUCKET?: R2BucketLike;
   CLOUDFLARE_ACCOUNT_ID?: string;
   CLOUDFLARE_D1_DATABASE_ID?: string;
   D1_DATABASE_ID?: string;
   CLOUDFLARE_D1_DATABASE_NAME?: string;
   D1_DATABASE_NAME?: string;
-  CLOUDFLARE_R2_BUCKET_NAME?: string;
-  R2_BUCKET_NAME?: string;
   CLOUDFLARE_API_TOKEN?: string;
   SESSION_SECRET?: string;
   AUTH_TOKEN_SECRET?: string;
@@ -83,13 +62,13 @@ interface TenantRow {
   phone_whatsapp: string;
   email?: string;
   city: string;
-  logo_key?: string | null;
+  logo_data_url?: string | null;
   created_at: number;
   updated_at: number;
 }
 
 const TENANT_SELECT_COLS =
-  'id, workspace_code, business_name, address, phone_whatsapp, email, city, logo_key, created_at, updated_at';
+  'id, workspace_code, business_name, address, phone_whatsapp, email, city, logo_data_url, created_at, updated_at';
 
 interface UserRow {
   id: string;
@@ -435,59 +414,8 @@ function createDbClient(env: CloudflareEnv) {
   };
 }
 
-const LOGO_KEY_REGEX = /^logos\/[a-zA-Z0-9_-]+\/logo_\d+_[a-f0-9]+\.(png|jpg|webp)$/;
-const ARCHIVE_KEY_REGEX = /^archives\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+\.json$/;
-
-function isValidLogoKey(key: string | null | undefined): key is string {
-  return typeof key === 'string' && LOGO_KEY_REGEX.test(key);
-}
-
-function isValidR2Key(key: string | null | undefined): key is string {
-  return typeof key === 'string' && (LOGO_KEY_REGEX.test(key) || ARCHIVE_KEY_REGEX.test(key));
-}
-
-function buildLogoObjectKey(tenantId: string, ext: 'png' | 'jpg' | 'webp'): string {
-  const safeTenantId = tenantId.replace(/[^a-zA-Z0-9_-]/g, '');
-  const rnd = new Uint8Array(4);
-  crypto.getRandomValues(rnd);
-  return `logos/${safeTenantId}/logo_${Date.now()}_${bytesToHex(rnd)}.${ext}`;
-}
-
-function buildArchiveObjectKey(tenantId: string, kind: 'notifications' | 'audit_logs'): string {
-  const safeTenantId = tenantId.replace(/[^a-zA-Z0-9_-]/g, '');
-  const dateStr = new Date().toISOString().split('T')[0];
-  const rnd = new Uint8Array(4);
-  crypto.getRandomValues(rnd);
-  return `archives/${safeTenantId}/${kind}_${dateStr}_${bytesToHex(rnd)}.json`;
-}
-
-function getR2Binding(env: CloudflareEnv): R2BucketLike | undefined {
-  return env.LOGOS_BUCKET || env.R2_BUCKET || env.MY_R2_BUCKET;
-}
-
-function getR2RestConfig(env: CloudflareEnv): { accountId: string; apiToken: string; bucket: string } | null {
-  const accountId = env.CLOUDFLARE_ACCOUNT_ID?.trim() || '';
-  const apiToken = env.CLOUDFLARE_API_TOKEN?.trim() || '';
-  const bucket = env.CLOUDFLARE_R2_BUCKET_NAME?.trim() || env.R2_BUCKET_NAME?.trim() || '';
-  if (accountId && apiToken && bucket) {
-    return { accountId, apiToken, bucket };
-  }
-  return null;
-}
-
-function hasR2Available(env: CloudflareEnv): boolean {
-  return Boolean(getR2Binding(env) || getR2RestConfig(env));
-}
-
-function getContentTypeFromKey(key: string): string {
-  if (key.endsWith('.png')) return 'image/png';
-  if (key.endsWith('.webp')) return 'image/webp';
-  if (key.endsWith('.json')) return 'application/json; charset=utf-8';
-  return 'image/jpeg';
-}
-
-function parseValidatedLogoDataUrl(raw: unknown):
-  | { ok: true; value: { bytes: Uint8Array; contentType: string; ext: 'png' | 'jpg' | 'webp' } | null }
+function validateLogoDataUrl(raw: unknown):
+  | { ok: true; value: string | null }
   | { ok: false; error: string } {
   if (raw === undefined || raw === null || raw === '') {
     return { ok: true, value: null };
@@ -500,129 +428,13 @@ function parseValidatedLogoDataUrl(raw: unknown):
   if (trimmed.length > 380_000) {
     return { ok: false, error: 'Company logo image is too large (max ~280KB)' };
   }
-  const match = trimmed.match(/^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/);
-  if (!match) {
+  if (!/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
     return { ok: false, error: 'Logo must be a PNG, JPEG, or WebP image' };
   }
-  const rawFmt = match[1].toLowerCase();
-  const ext: 'png' | 'jpg' | 'webp' =
-    rawFmt === 'webp' ? 'webp' : rawFmt === 'png' ? 'png' : 'jpg';
-  const contentType =
-    ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
-
-  let bin: string;
-  try {
-    bin = atob(match[2]);
-  } catch {
-    return { ok: false, error: 'Invalid base64 image payload' };
-  }
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) {
-    bytes[i] = bin.charCodeAt(i);
-  }
-  if (bytes.length === 0 || bytes.length > 290_000) {
-    return { ok: false, error: 'Company logo binary size exceeds limit (max 280KB)' };
-  }
-  return { ok: true, value: { bytes, contentType, ext } };
-}
-
-async function r2PutObject(
-  env: CloudflareEnv,
-  key: string,
-  body: Uint8Array | string,
-  contentType: string
-): Promise<void> {
-  if (!isValidR2Key(key)) {
-    throw new Error('Invalid R2 object key');
-  }
-  const bucket = getR2Binding(env);
-  if (bucket) {
-    await bucket.put(key, body, { httpMetadata: { contentType } });
-    return;
-  }
-  const rest = getR2RestConfig(env);
-  if (rest) {
-    const endpoint = `https://api.cloudflare.com/client/v4/accounts/${rest.accountId}/r2/buckets/${encodeURIComponent(
-      rest.bucket
-    )}/objects/${key}`;
-    const res = await fetch(endpoint, {
-      method: 'PUT',
-      headers: {
-        Authorization: `Bearer ${rest.apiToken}`,
-        'Content-Type': contentType,
-      },
-      body: typeof body === 'string' ? body : new Uint8Array(body),
-    });
-    if (!res.ok) {
-      const txt = await res.text();
-      throw new Error(`Cloudflare R2 PUT failed (${res.status}): ${txt}`);
-    }
-    return;
-  }
-  throw new Error(
-    'Cloudflare R2 bucket is not configured. Bind LOGOS_BUCKET in wrangler.jsonc or set CLOUDFLARE_R2_BUCKET_NAME.'
-  );
-}
-
-async function r2GetObject(
-  env: CloudflareEnv,
-  key: string
-): Promise<{ bytes: Uint8Array; contentType: string } | null> {
-  if (!isValidR2Key(key)) return null;
-  const bucket = getR2Binding(env);
-  if (bucket) {
-    const obj = await bucket.get(key);
-    if (!obj) return null;
-    const arr = await obj.arrayBuffer();
-    return {
-      bytes: new Uint8Array(arr),
-      contentType: obj.httpMetadata?.contentType || getContentTypeFromKey(key),
-    };
-  }
-  const rest = getR2RestConfig(env);
-  if (rest) {
-    const endpoint = `https://api.cloudflare.com/client/v4/accounts/${rest.accountId}/r2/buckets/${encodeURIComponent(
-      rest.bucket
-    )}/objects/${key}`;
-    const res = await fetch(endpoint, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${rest.apiToken}` },
-    });
-    if (res.status === 404) return null;
-    if (!res.ok) {
-      const txt = await res.text();
-      throw new Error(`Cloudflare R2 GET failed (${res.status}): ${txt}`);
-    }
-    const arr = await res.arrayBuffer();
-    return {
-      bytes: new Uint8Array(arr),
-      contentType: res.headers.get('content-type') || getContentTypeFromKey(key),
-    };
-  }
-  return null;
-}
-
-async function r2DeleteObject(env: CloudflareEnv, key: string | null | undefined): Promise<void> {
-  if (!isValidR2Key(key)) return;
-  const bucket = getR2Binding(env);
-  if (bucket) {
-    await bucket.delete(key).catch(() => {});
-    return;
-  }
-  const rest = getR2RestConfig(env);
-  if (rest) {
-    const endpoint = `https://api.cloudflare.com/client/v4/accounts/${rest.accountId}/r2/buckets/${encodeURIComponent(
-      rest.bucket
-    )}/objects/${key}`;
-    await fetch(endpoint, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${rest.apiToken}` },
-    }).catch(() => {});
-  }
+  return { ok: true, value: trimmed };
 }
 
 function serializeTenant(row: TenantRow) {
-  const validKey = isValidLogoKey(row.logo_key) ? row.logo_key : null;
   return {
     id: row.id,
     workspaceCode: row.workspace_code,
@@ -631,8 +443,7 @@ function serializeTenant(row: TenantRow) {
     phoneWhatsapp: row.phone_whatsapp,
     email: row.email || '',
     city: row.city,
-    logoKey: validKey,
-    logoUrl: validKey ? `/api/logos/${validKey.slice('logos/'.length)}` : null,
+    logoDataUrl: row.logo_data_url || null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -696,7 +507,7 @@ async function ensureSchemaEvolutionForDb(db: DbClient): Promise<void> {
     }
   };
   await safeExec(`ALTER TABLE tenants ADD COLUMN email TEXT NOT NULL DEFAULT ''`);
-  await safeExec(`ALTER TABLE tenants ADD COLUMN logo_key TEXT`);
+  await safeExec(`ALTER TABLE tenants ADD COLUMN logo_data_url TEXT`);
   await safeExec(`ALTER TABLE debtors ADD COLUMN expected_repayment_date INTEGER`);
   await safeExec(`ALTER TABLE debtors ADD COLUMN notes TEXT`);
   await safeExec(`ALTER TABLE invoices_quotes ADD COLUMN reminder_sent_at INTEGER`);
@@ -728,56 +539,13 @@ async function ensureSchemaEvolutionForDb(db: DbClient): Promise<void> {
   await ensureUniqueInvoiceIndexForDb(db);
 }
 
-async function migrateLegacyLogosToR2(
-  db: DbClient,
-  env: CloudflareEnv,
-  tenantId?: string
-): Promise<number> {
-  if (!hasR2Available(env)) return 0;
-  let migrated = 0;
-  try {
-    const rows = tenantId
-      ? await db.all<{ id: string; logo_key: string | null; logo_data_url: string | null }>(
-          `SELECT id, logo_key, logo_data_url FROM tenants
-           WHERE id = ? AND logo_key IS NULL AND logo_data_url IS NOT NULL AND logo_data_url != ''`,
-          [tenantId]
-        )
-      : await db.all<{ id: string; logo_key: string | null; logo_data_url: string | null }>(
-          `SELECT id, logo_key, logo_data_url FROM tenants
-           WHERE logo_key IS NULL AND logo_data_url IS NOT NULL AND logo_data_url != ''`
-        );
-
-    for (const row of rows) {
-      const parsed = parseValidatedLogoDataUrl(row.logo_data_url);
-      if (!parsed.ok || !parsed.value) {
-        await db.run('UPDATE tenants SET logo_data_url = NULL WHERE id = ?', [row.id]);
-        continue;
-      }
-      const key = buildLogoObjectKey(row.id, parsed.value.ext);
-      await r2PutObject(env, key, parsed.value.bytes, parsed.value.contentType);
-      await db.run(
-        'UPDATE tenants SET logo_key = ?, logo_data_url = NULL, updated_at = ? WHERE id = ?',
-        [key, Date.now(), row.id]
-      );
-      migrated++;
-    }
-  } catch {
-    // Legacy logo_data_url column may not exist on fresh schemas — ignore cleanly
-  }
-  return migrated;
-}
-
 export interface RetentionReport {
   ok: boolean;
   notificationRetentionDays: number;
   auditLogRetentionDays: number;
-  migratedLogos: number;
-  archivedNotifications: number;
   deletedNotifications: number;
   deletedNotificationReads: number;
-  archivedAuditLogs: number;
   deletedAuditLogs: number;
-  archiveKeys: string[];
   ranAt: number;
 }
 
@@ -805,129 +573,59 @@ export async function runRetentionMaintenance(
   const now = Date.now();
   const notifCutoff = now - notificationRetentionDays * 86_400_000;
   const auditCutoff = now - auditLogRetentionDays * 86_400_000;
-  const r2Ready = hasR2Available(env);
 
-  const migratedLogos = await migrateLegacyLogosToR2(db, env, opts?.tenantId);
-
-  let archivedNotifications = 0;
   let deletedNotifications = 0;
   let deletedNotificationReads = 0;
-  let archivedAuditLogs = 0;
   let deletedAuditLogs = 0;
-  const archiveKeys: string[] = [];
 
-  // 1. Archive & Delete workspace_notifications (and child notification_reads) older than 90-180 days
-  const notifBatchLimit = 500;
-  for (let round = 0; round < 20; round++) {
-    const expiredNotifs = opts?.tenantId
-      ? await db.all<Record<string, unknown>>(
-          `SELECT * FROM workspace_notifications
-           WHERE tenant_id = ? AND created_at < ?
-           ORDER BY created_at ASC LIMIT ?`,
-          [opts.tenantId, notifCutoff, notifBatchLimit]
-        )
-      : await db.all<Record<string, unknown>>(
-          `SELECT * FROM workspace_notifications
-           WHERE created_at < ?
-           ORDER BY created_at ASC LIMIT ?`,
-          [notifCutoff, notifBatchLimit]
-        );
+  // 1. Prune workspace_notifications (and child notification_reads) older than 90-180 days
+  const readsRes = opts?.tenantId
+    ? await db.run(
+        `DELETE FROM notification_reads
+         WHERE notification_id IN (
+           SELECT id FROM workspace_notifications WHERE tenant_id = ? AND created_at < ?
+         )`,
+        [opts.tenantId, notifCutoff]
+      )
+    : await db.run(
+        `DELETE FROM notification_reads
+         WHERE notification_id IN (
+           SELECT id FROM workspace_notifications WHERE created_at < ?
+         )`,
+        [notifCutoff]
+      );
+  deletedNotificationReads = readsRes.changes;
 
-    if (expiredNotifs.length === 0) break;
+  const notifDelRes = opts?.tenantId
+    ? await db.run(
+        'DELETE FROM workspace_notifications WHERE tenant_id = ? AND created_at < ?',
+        [opts.tenantId, notifCutoff]
+      )
+    : await db.run(
+        'DELETE FROM workspace_notifications WHERE created_at < ?',
+        [notifCutoff]
+      );
+  deletedNotifications = notifDelRes.changes;
 
-    if (r2Ready) {
-      const byTenant = new Map<string, Array<Record<string, unknown>>>();
-      for (const row of expiredNotifs) {
-        const tid = String(row.tenant_id || '');
-        if (!tid) continue;
-        const arr = byTenant.get(tid) || [];
-        arr.push(row);
-        byTenant.set(tid, arr);
-      }
-      for (const [tid, rows] of byTenant.entries()) {
-        const key = buildArchiveObjectKey(tid, 'notifications');
-        await r2PutObject(
-          env,
-          key,
-          JSON.stringify({ archivedAt: now, retentionDays: notificationRetentionDays, count: rows.length, rows }),
-          'application/json; charset=utf-8'
-        );
-        archiveKeys.push(key);
-        archivedNotifications += rows.length;
-      }
-    }
-
-    for (const row of expiredNotifs) {
-      const nid = String(row.id);
-      const readsRes = await db.run('DELETE FROM notification_reads WHERE notification_id = ?', [nid]);
-      deletedNotificationReads += readsRes.changes;
-      const delRes = await db.run('DELETE FROM workspace_notifications WHERE id = ?', [nid]);
-      deletedNotifications += delRes.changes;
-    }
-
-    if (expiredNotifs.length < notifBatchLimit) break;
-  }
-
-  // 2. Archive to R2 & Delete audit_logs older than retention cutoff (default 180 days)
-  const auditBatchLimit = 500;
-  for (let round = 0; round < 20; round++) {
-    const expiredAudits = opts?.tenantId
-      ? await db.all<Record<string, unknown>>(
-          `SELECT * FROM audit_logs
-           WHERE tenant_id = ? AND created_at < ?
-           ORDER BY created_at ASC LIMIT ?`,
-          [opts.tenantId, auditCutoff, auditBatchLimit]
-        )
-      : await db.all<Record<string, unknown>>(
-          `SELECT * FROM audit_logs
-           WHERE created_at < ?
-           ORDER BY created_at ASC LIMIT ?`,
-          [auditCutoff, auditBatchLimit]
-        );
-
-    if (expiredAudits.length === 0) break;
-
-    if (r2Ready) {
-      const byTenant = new Map<string, Array<Record<string, unknown>>>();
-      for (const row of expiredAudits) {
-        const tid = String(row.tenant_id || '');
-        if (!tid) continue;
-        const arr = byTenant.get(tid) || [];
-        arr.push(row);
-        byTenant.set(tid, arr);
-      }
-      for (const [tid, rows] of byTenant.entries()) {
-        const key = buildArchiveObjectKey(tid, 'audit_logs');
-        await r2PutObject(
-          env,
-          key,
-          JSON.stringify({ archivedAt: now, retentionDays: auditLogRetentionDays, count: rows.length, rows }),
-          'application/json; charset=utf-8'
-        );
-        archiveKeys.push(key);
-        archivedAuditLogs += rows.length;
-      }
-    }
-
-    for (const row of expiredAudits) {
-      const delRes = await db.run('DELETE FROM audit_logs WHERE id = ?', [String(row.id)]);
-      deletedAuditLogs += delRes.changes;
-    }
-
-    if (expiredAudits.length < auditBatchLimit) break;
-  }
+  // 2. Prune audit_logs older than retention cutoff (default 180 days)
+  const auditDelRes = opts?.tenantId
+    ? await db.run(
+        'DELETE FROM audit_logs WHERE tenant_id = ? AND created_at < ?',
+        [opts.tenantId, auditCutoff]
+      )
+    : await db.run(
+        'DELETE FROM audit_logs WHERE created_at < ?',
+        [auditCutoff]
+      );
+  deletedAuditLogs = auditDelRes.changes;
 
   return {
     ok: true,
     notificationRetentionDays,
     auditLogRetentionDays,
-    migratedLogos,
-    archivedNotifications,
     deletedNotifications,
     deletedNotificationReads,
-    archivedAuditLogs,
     deletedAuditLogs,
-    archiveKeys,
     ranAt: now,
   };
 }
@@ -1087,29 +785,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         runtime: 'cloudflare_worker',
         databaseEngine: hasBinding ? 'cloudflare_d1_binding' : hasSecretCfg ? 'cloudflare_d1_rest' : 'unconfigured',
         databaseName: env.CLOUDFLARE_D1_DATABASE_NAME || env.D1_DATABASE_NAME || bindingName,
-        r2StorageConfigured: hasR2Available(env),
         timestamp: Date.now(),
-      });
-    }
-
-    // 1b. Public R2 Tenant Logo Streaming (strictly validated key + immutable cache)
-    const logoMatch = path.match(/^\/api\/logos\/([a-zA-Z0-9_-]+)\/(logo_\d+_[a-f0-9]+\.(?:png|jpg|webp))$/);
-    if ((method === 'GET' || method === 'HEAD') && logoMatch) {
-      const key = `logos/${logoMatch[1]}/${logoMatch[2]}`;
-      if (!isValidLogoKey(key)) {
-        return json({ error: 'Invalid logo path' }, 400);
-      }
-      const obj = await r2GetObject(env, key);
-      if (!obj) {
-        return json({ error: 'Logo not found' }, 404);
-      }
-      return new Response(method === 'HEAD' ? null : new Uint8Array(obj.bytes), {
-        status: 200,
-        headers: {
-          'Content-Type': obj.contentType,
-          'Cache-Control': 'public, max-age=31536000, immutable',
-          'X-Content-Type-Options': 'nosniff',
-        },
       });
     }
 
@@ -1133,7 +809,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       if (typeof pin !== 'string' || !/^\d{4}$/.test(pin)) {
         return json({ error: 'PIN must be exactly 4 numeric digits' }, 400);
       }
-      const logoCheck = parseValidatedLogoDataUrl(logoDataUrl);
+      const logoCheck = validateLogoDataUrl(logoDataUrl);
       if (logoCheck.ok === false) {
         return json({ error: logoCheck.error }, 400);
       }
@@ -1167,13 +843,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           : adminUsername.trim();
       const cleanEmail = typeof email === 'string' ? email.trim() : '';
 
-      let uploadedLogoKey: string | null = null;
-      if (logoCheck.value) {
-        uploadedLogoKey = buildLogoObjectKey(tenantId, logoCheck.value.ext);
-        await r2PutObject(env, uploadedLogoKey, logoCheck.value.bytes, logoCheck.value.contentType);
-      }
-
-      const insertTenantSql = `INSERT INTO tenants (id, workspace_code, business_name, address, phone_whatsapp, email, city, logo_key, created_at, updated_at)
+      const insertTenantSql = `INSERT INTO tenants (id, workspace_code, business_name, address, phone_whatsapp, email, city, logo_data_url, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
       const insertTenantParams: SqlParam[] = [
         tenantId,
@@ -1183,7 +853,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         phoneWhatsapp.trim(),
         cleanEmail,
         typeof city === 'string' && city.trim() ? city.trim() : 'Harare',
-        uploadedLogoKey,
+        logoCheck.value,
         now,
         now,
       ];
@@ -1195,7 +865,6 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           await ensureSchemaEvolution();
           await db.run(insertTenantSql, insertTenantParams);
         } else {
-          if (uploadedLogoKey) await r2DeleteObject(env, uploadedLogoKey);
           throw err;
         }
       }
@@ -1279,16 +948,6 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         return json({ error: 'Invalid username or 4-digit PIN' }, 401);
       }
 
-      if (!tenantRow.logo_key) {
-        const migrated = await migrateLegacyLogosToR2(db, env, tenantRow.id);
-        if (migrated > 0) {
-          tenantRow =
-            (await db.get<TenantRow>(`SELECT ${TENANT_SELECT_COLS} FROM tenants WHERE id = ?`, [
-              tenantRow.id,
-            ])) || tenantRow;
-        }
-      }
-
       const token = await issueBearerToken(env, userRow);
       return json(
         { token, tenant: serializeTenant(tenantRow), user: serializeUser(userRow) },
@@ -1329,15 +988,6 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         return json({ error: 'Account inactive or not found' }, 401, {
           'Set-Cookie': buildSessionCookieHeader(null, request),
         });
-      }
-      if (!tenantRow.logo_key) {
-        const migrated = await migrateLegacyLogosToR2(db, env, tenantRow.id);
-        if (migrated > 0) {
-          tenantRow =
-            (await db.get<TenantRow>(`SELECT ${TENANT_SELECT_COLS} FROM tenants WHERE id = ?`, [
-              tenantRow.id,
-            ])) || tenantRow;
-        }
       }
       const refreshedToken = await issueBearerToken(env, userRow);
       return json(
@@ -1408,15 +1058,6 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       );
       const userRow = await db.get<UserRow>('SELECT * FROM users WHERE id = ?', [authUser.userId]);
       if (!tenantRow || !userRow) return json({ error: 'Workspace or user not found' }, 404);
-      if (!tenantRow.logo_key) {
-        const migrated = await migrateLegacyLogosToR2(db, env, tenantRow.id);
-        if (migrated > 0) {
-          tenantRow =
-            (await db.get<TenantRow>(`SELECT ${TENANT_SELECT_COLS} FROM tenants WHERE id = ?`, [
-              tenantRow.id,
-            ])) || tenantRow;
-        }
-      }
       return json({ tenant: serializeTenant(tenantRow), user: serializeUser(userRow) });
     }
 
@@ -1437,25 +1078,9 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       if (typeof businessName !== 'string' || !businessName.trim()) {
         return json({ error: 'Business Name is required' }, 400);
       }
-      const logoCheck = logoDataUrl !== undefined ? parseValidatedLogoDataUrl(logoDataUrl) : null;
+      const logoCheck = logoDataUrl !== undefined ? validateLogoDataUrl(logoDataUrl) : null;
       if (logoCheck && logoCheck.ok === false) {
         return json({ error: logoCheck.error }, 400);
-      }
-
-      const currentTenant = await db.get<TenantRow>(
-        `SELECT ${TENANT_SELECT_COLS} FROM tenants WHERE id = ?`,
-        [authUser.tenantId]
-      );
-      const prevLogoKey = currentTenant?.logo_key || null;
-      let nextLogoKey = prevLogoKey;
-
-      if (logoDataUrl !== undefined) {
-        if (logoCheck && logoCheck.ok && logoCheck.value) {
-          nextLogoKey = buildLogoObjectKey(authUser.tenantId, logoCheck.value.ext);
-          await r2PutObject(env, nextLogoKey, logoCheck.value.bytes, logoCheck.value.contentType);
-        } else {
-          nextLogoKey = null;
-        }
       }
 
       const updateParams: SqlParam[] = [
@@ -1467,8 +1092,8 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       ];
       let updateSql = `UPDATE tenants SET business_name = ?, address = ?, phone_whatsapp = ?, email = ?, city = ?, updated_at = ? WHERE id = ?`;
       if (logoDataUrl !== undefined) {
-        updateSql = `UPDATE tenants SET business_name = ?, address = ?, phone_whatsapp = ?, email = ?, city = ?, logo_key = ?, updated_at = ? WHERE id = ?`;
-        updateParams.push(nextLogoKey);
+        updateSql = `UPDATE tenants SET business_name = ?, address = ?, phone_whatsapp = ?, email = ?, city = ?, logo_data_url = ?, updated_at = ? WHERE id = ?`;
+        updateParams.push(logoCheck && logoCheck.ok ? logoCheck.value : null);
       }
       updateParams.push(Date.now(), authUser.tenantId);
 
@@ -1480,21 +1105,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           await ensureSchemaEvolution();
           await db.run(updateSql, updateParams);
         } else {
-          if (nextLogoKey && nextLogoKey !== prevLogoKey) {
-            await r2DeleteObject(env, nextLogoKey);
-          }
           throw err;
-        }
-      }
-
-      if (logoDataUrl !== undefined && prevLogoKey && prevLogoKey !== nextLogoKey) {
-        await r2DeleteObject(env, prevLogoKey);
-      }
-      if (logoDataUrl !== undefined) {
-        try {
-          await db.run('UPDATE tenants SET logo_data_url = NULL WHERE id = ?', [authUser.tenantId]);
-        } catch {
-          // ignore if legacy column does not exist
         }
       }
 
@@ -1514,68 +1125,11 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       return json({ tenant: serializeTenant(updated!) });
     }
 
-    if (method === 'POST' && path === '/api/tenant/logo') {
-      if (authUser.role !== 'admin') return json({ error: 'Admin permission required' }, 403);
-      const { logoDataUrl } = (await request.json()) as { logoDataUrl?: unknown };
-      const parsed = parseValidatedLogoDataUrl(logoDataUrl);
-      if (parsed.ok === false) {
-        return json({ error: parsed.error }, 400);
-      }
-
-      const currentTenant = await db.get<TenantRow>(
-        `SELECT ${TENANT_SELECT_COLS} FROM tenants WHERE id = ?`,
-        [authUser.tenantId]
-      );
-      if (!currentTenant) return json({ error: 'Workspace not found' }, 404);
-      const prevLogoKey = currentTenant.logo_key || null;
-
-      let nextLogoKey: string | null = null;
-      if (parsed.value) {
-        nextLogoKey = buildLogoObjectKey(authUser.tenantId, parsed.value.ext);
-        await r2PutObject(env, nextLogoKey, parsed.value.bytes, parsed.value.contentType);
-      }
-
-      try {
-        await db.run('UPDATE tenants SET logo_key = ?, updated_at = ? WHERE id = ?', [
-          nextLogoKey,
-          Date.now(),
-          authUser.tenantId,
-        ]);
-      } catch (err) {
-        if (nextLogoKey) await r2DeleteObject(env, nextLogoKey);
-        throw err;
-      }
-
-      if (prevLogoKey && prevLogoKey !== nextLogoKey) {
-        await r2DeleteObject(env, prevLogoKey);
-      }
-      try {
-        await db.run('UPDATE tenants SET logo_data_url = NULL WHERE id = ?', [authUser.tenantId]);
-      } catch {
-        // ignore
-      }
-
-      await writeAuditLog({
-        tenantId: authUser.tenantId,
-        actorUserId: authUser.userId,
-        actorName: authUser.displayName,
-        action: nextLogoKey ? 'TENANT_LOGO_UPDATED' : 'TENANT_LOGO_REMOVED',
-        targetType: 'tenant',
-        targetId: authUser.tenantId,
-        details: nextLogoKey ? `Uploaded logo to R2 (${nextLogoKey})` : 'Removed company logo',
-      });
-      const updated = await db.get<TenantRow>(
-        `SELECT ${TENANT_SELECT_COLS} FROM tenants WHERE id = ?`,
-        [authUser.tenantId]
-      );
-      return json({ tenant: serializeTenant(updated!) });
-    }
-
     if (method === 'DELETE' && path === '/api/tenant') {
       if (authUser.role !== 'admin') return json({ error: 'Admin permission required' }, 403);
       const tenantId = authUser.tenantId;
-      const existingTenant = await db.get<{ id: string; logo_key: string | null }>(
-        'SELECT id, logo_key FROM tenants WHERE id = ?',
+      const existingTenant = await db.get<{ id: string }>(
+        'SELECT id FROM tenants WHERE id = ?',
         [tenantId]
       );
       if (!existingTenant) {
@@ -1593,10 +1147,6 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       await db.run('DELETE FROM stock_items WHERE tenant_id = ?', [tenantId]);
       await db.run('DELETE FROM users WHERE tenant_id = ?', [tenantId]);
       await db.run('DELETE FROM tenants WHERE id = ?', [tenantId]);
-
-      if (existingTenant.logo_key) {
-        await r2DeleteObject(env, existingTenant.logo_key);
-      }
 
       return json(
         { ok: true, deletedTenantId: tenantId },
@@ -2217,19 +1767,10 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     }
 
     if (method === 'GET' && path === '/api/sync/pull') {
-      let tenantRow = await db.get<TenantRow>(
+      const tenantRow = await db.get<TenantRow>(
         `SELECT ${TENANT_SELECT_COLS} FROM tenants WHERE id = ?`,
         [authUser.tenantId]
       );
-      if (tenantRow && !tenantRow.logo_key) {
-        const migrated = await migrateLegacyLogosToR2(db, env, tenantRow.id);
-        if (migrated > 0) {
-          tenantRow =
-            (await db.get<TenantRow>(`SELECT ${TENANT_SELECT_COLS} FROM tenants WHERE id = ?`, [
-              tenantRow.id,
-            ])) || tenantRow;
-        }
-      }
       const txRows =
         authUser.role === 'sales_rep'
           ? await db.all<Record<string, unknown>>(
@@ -2860,7 +2401,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         action: 'RETENTION_RUN',
         targetType: 'tenant',
         targetId: authUser.tenantId,
-        details: `Pruned ${report.deletedNotifications} notifications (>${report.notificationRetentionDays}d) & ${report.deletedAuditLogs} audit logs (>${report.auditLogRetentionDays}d), archived ${report.archiveKeys.length} batch(es)`,
+        details: `Pruned ${report.deletedNotifications} notifications (>${report.notificationRetentionDays}d) & ${report.deletedAuditLogs} audit logs (>${report.auditLogRetentionDays}d)`,
       });
       return json(report);
     }

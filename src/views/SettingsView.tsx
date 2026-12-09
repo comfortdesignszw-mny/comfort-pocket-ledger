@@ -58,8 +58,6 @@ import {
   getAllEditRequests,
   getAuditLogsLocal,
   setAuditLogsLocal,
-  cacheLogoDataUrlLocally,
-  clearCachedLogo,
 } from '../db/storage';
 import {
   apiUpdateTenant,
@@ -236,8 +234,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     activeTenant?.email,
     activeTenant?.address,
     activeTenant?.city,
-    activeTenant?.logoKey,
-    activeTenant?.logoUrl,
     activeTenant?.logoDataUrl,
   ]);
 
@@ -369,11 +365,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               ? { logoDataUrl: null }
               : {}),
           });
-          if (logoAction === 'replace' && pendingLogoDataUrl && res.tenant.logoKey) {
-            cacheLogoDataUrlLocally(res.tenant.id, res.tenant.logoKey, pendingLogoDataUrl);
-          } else if (logoAction === 'remove') {
-            clearCachedLogo(res.tenant.id);
-          }
           updateActiveTenantLocal(res.tenant);
           setLogoAction('unchanged');
           setPendingLogoDataUrl(null);
@@ -395,7 +386,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           ...(logoAction === 'replace'
             ? { logoDataUrl: pendingLogoDataUrl }
             : logoAction === 'remove'
-            ? { logoKey: null, logoUrl: null, logoDataUrl: null }
+            ? { logoDataUrl: null }
             : {}),
         });
       }
@@ -595,14 +586,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       await tryRestoreSession();
     }
     if (!getAuthToken() || !navigator.onLine) {
-      notify('Online Admin session required to archive and prune logs.');
+      notify('Online Admin session required to prune old logs.');
       return;
     }
     setRunningRetention(true);
     try {
       const report = await apiRunRetentionMaintenance();
       notify(
-        `Retention complete: archived ${report.archiveKeys.length} batch(es), pruned ${report.deletedNotifications} old alerts & ${report.deletedAuditLogs} old audit logs.`
+        `Retention complete: pruned ${report.deletedNotifications} old alerts (>${report.notificationRetentionDays}d) & ${report.deletedAuditLogs} old audit logs (>${report.auditLogRetentionDays}d).`
       );
       if (showAuditLogs) {
         const res = await apiGetAuditLogs();
@@ -1785,7 +1776,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="space-y-2 pt-2 border-t border-slate-100">
               <div className="flex items-center justify-between gap-2 pb-1">
                 <span className="text-[10px] font-semibold text-slate-500">
-                  Retention policy: 90d alerts, 180d audit logs archived to R2
+                  Retention policy: 90d alerts, 180d audit logs pruned from D1
                 </span>
                 <button
                   type="button"
@@ -1794,7 +1785,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   disabled={runningRetention}
                   className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-indigo-50 text-indigo-700 border border-slate-200 text-[10px] font-bold disabled:opacity-50 shrink-0"
                 >
-                  {runningRetention ? 'Archiving...' : 'Archive & Prune Old Logs'}
+                  {runningRetention ? 'Pruning...' : 'Prune Old Logs'}
                 </button>
               </div>
               <div className="space-y-1.5 max-h-60 overflow-y-auto">

@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS tenants (
   phone_whatsapp TEXT NOT NULL DEFAULT '',
   email TEXT NOT NULL DEFAULT '',
   city TEXT NOT NULL DEFAULT 'Harare',
-  logo_key TEXT,
+  logo_data_url TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );

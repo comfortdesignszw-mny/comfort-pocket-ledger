@@ -14,12 +14,6 @@
       "database_id": "9c207909-9118-41ea-b492-3e6a4f795322"
     }
   ],
-  "r2_buckets": [
-    {
-      "binding": "LOGOS_BUCKET",
-      "bucket_name": "comfort-pocket-ledger-logos"
-    }
-  ],
   "triggers": {
     "crons": ["0 3 * * *"]
   }

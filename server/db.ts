@@ -241,8 +241,8 @@ export async function initD1Schema(): Promise<void> {
       if (!names.has('email')) {
         await d1Fetch("ALTER TABLE tenants ADD COLUMN email TEXT NOT NULL DEFAULT ''");
       }
-      if (!names.has('logo_key')) {
-        await d1Fetch('ALTER TABLE tenants ADD COLUMN logo_key TEXT');
+      if (!names.has('logo_data_url')) {
+        await d1Fetch('ALTER TABLE tenants ADD COLUMN logo_data_url TEXT');
       }
       const debCols = await d1Fetch<{ name: string }>('PRAGMA table_info(debtors)');
       const debNames = new Set(debCols.results.map((c) => c.name));
@@ -285,8 +285,8 @@ export async function initD1Schema(): Promise<void> {
     if (!names.has('email')) {
       db.exec("ALTER TABLE tenants ADD COLUMN email TEXT NOT NULL DEFAULT ''");
     }
-    if (!names.has('logo_key')) {
-      db.exec('ALTER TABLE tenants ADD COLUMN logo_key TEXT');
+    if (!names.has('logo_data_url')) {
+      db.exec('ALTER TABLE tenants ADD COLUMN logo_data_url TEXT');
     }
     const debCols = db.prepare('PRAGMA table_info(debtors)').all() as Array<{ name: string }>;
     const debNames = new Set(debCols.map((c) => c.name));

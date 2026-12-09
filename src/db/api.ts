@@ -363,13 +363,6 @@ export async function apiUpdateTenant(payload: {
   });
 }
 
-export async function apiUploadTenantLogo(logoDataUrl: string | null): Promise<{ tenant: Tenant }> {
-  return apiFetch('/api/tenant/logo', {
-    method: 'POST',
-    body: JSON.stringify({ logoDataUrl }),
-  });
-}
-
 export async function apiDeleteTenant(): Promise<{ ok: boolean; deletedTenantId: string }> {
   const res = await apiFetch<{ ok: boolean; deletedTenantId: string }>('/api/tenant', {
     method: 'DELETE',
@@ -501,13 +494,9 @@ export interface RetentionRunReport {
   ok: boolean;
   notificationRetentionDays: number;
   auditLogRetentionDays: number;
-  migratedLogos: number;
-  archivedNotifications: number;
   deletedNotifications: number;
   deletedNotificationReads: number;
-  archivedAuditLogs: number;
   deletedAuditLogs: number;
-  archiveKeys: string[];
   ranAt: number;
 }
 
