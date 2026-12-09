@@ -75,7 +75,6 @@ export function processLogoFileToPngDataUrl(file: File): Promise<string> {
 
         let dataUrl = canvas.toDataURL('image/png');
         if (dataUrl.length > 360_000) {
-          // Fallback to JPEG compression if PNG still exceeds threshold
           ctx.fillStyle = '#FFFFFF';
           ctx.fillRect(0, 0, targetW, targetH);
           ctx.drawImage(img, 0, 0, targetW, targetH);
@@ -89,10 +88,30 @@ export function processLogoFileToPngDataUrl(file: File): Promise<string> {
   });
 }
 
-function getJsPdfImageFormat(dataUrl: string): 'PNG' | 'JPEG' | 'WEBP' {
+export function getJsPdfImageFormat(dataUrl: string): 'PNG' | 'JPEG' | 'WEBP' {
   if (dataUrl.startsWith('data:image/jpeg') || dataUrl.startsWith('data:image/jpg')) return 'JPEG';
   if (dataUrl.startsWith('data:image/webp')) return 'WEBP';
   return 'PNG';
+}
+
+/**
+ * Scales down font size smoothly if a single-line metric (such as large currency amounts)
+ * exceeds available column width.
+ */
+export function fitFontSizeToWidth(
+  pdf: jsPDF,
+  text: string,
+  maxWidthMm: number,
+  preferredSize: number,
+  minSize = 6.5
+): number {
+  let size = preferredSize;
+  pdf.setFontSize(size);
+  while (size > minSize && pdf.getTextWidth(text) > maxWidthMm) {
+    size = Number((size - 0.5).toFixed(1));
+    pdf.setFontSize(size);
+  }
+  return size;
 }
 
 export function drawA4CompanyLetterhead(
@@ -106,117 +125,208 @@ export function drawA4CompanyLetterhead(
   }
 ): number {
   const pageW = 210;
+  const marginX = 16;
   const accent = opts.accentRgb || [79, 70, 229]; // Indigo 600 default
   const { brand } = opts;
 
-  // Top executive brand accent stripe
-  pdf.setFillColor(accent[0], accent[1], accent[2]);
-  pdf.rect(0, 0, pageW, 3.5, 'F');
+  // Measure right-side Document / Report Title Card first
+  const badgeW = 58;
+  const badgeX = pageW - marginX - badgeW;
+  const badgePadX = 3.5;
+  const badgeTextMaxW = badgeW - badgePadX * 2;
+  const badgeTopY = 9;
 
-  // Subtle letterhead backdrop
-  pdf.setFillColor(248, 250, 252);
-  pdf.rect(0, 3.5, pageW, 39.5, 'F');
+  pdf.setFont('helvetica', 'bold');
+  let badgeTitleSize = 11.5;
+  pdf.setFontSize(badgeTitleSize);
+  let badgeTitleLines = pdf.splitTextToSize(opts.docBadgeTitle.toUpperCase(), badgeTextMaxW);
+  if (badgeTitleLines.length > 2) {
+    badgeTitleSize = 9.5;
+    pdf.setFontSize(badgeTitleSize);
+    badgeTitleLines = pdf.splitTextToSize(opts.docBadgeTitle.toUpperCase(), badgeTextMaxW);
+  }
 
-  let textLeftX = 16;
+  let badgeInnerY = badgeTopY + 6 + badgeTitleLines.length * (badgeTitleSize * 0.42);
 
-  // Render company logo cleanly on the left if uploaded
+  let badgeSubLines: string[] = [];
+  if (opts.docBadgeSub) {
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(8.3);
+    badgeSubLines = pdf.splitTextToSize(opts.docBadgeSub, badgeTextMaxW);
+    badgeInnerY += 1.2 + badgeSubLines.length * 3.8;
+  }
+
+  let statusLines: string[] = [];
+  if (opts.statusText) {
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(7.3);
+    statusLines = pdf.splitTextToSize(opts.statusText, badgeTextMaxW);
+    badgeInnerY += 1.0 + statusLines.length * 3.4;
+  }
+
+  const badgeH = Math.max(25, badgeInnerY - badgeTopY + 2.5);
+
+  // Measure left column logo + text dimensions
+  let hasValidLogo = false;
+  let logoDrawProps: {
+    fmt: 'PNG' | 'JPEG' | 'WEBP';
+    drawX: number;
+    drawY: number;
+    drawW: number;
+    drawH: number;
+  } | null = null;
+  const boxSize = 24;
+  const boxX = marginX;
+  const boxY = 9.5;
+
   if (brand.logoDataUrl) {
     try {
-      const boxSize = 24;
-      const boxX = 16;
-      const boxY = 10;
-      pdf.setFillColor(255, 255, 255);
-      pdf.setDrawColor(226, 232, 240);
-      pdf.setLineWidth(0.3);
-      pdf.roundedRect(boxX, boxY, boxSize, boxSize, 2, 2, 'FD');
-
       const props = pdf.getImageProperties(brand.logoDataUrl);
       const ratio = Math.min((boxSize - 3) / props.width, (boxSize - 3) / props.height);
       const drawW = props.width * ratio;
       const drawH = props.height * ratio;
-      const drawX = boxX + (boxSize - drawW) / 2;
-      const drawY = boxY + (boxSize - drawH) / 2;
-
-      pdf.addImage(
-        brand.logoDataUrl,
-        getJsPdfImageFormat(brand.logoDataUrl),
-        drawX,
-        drawY,
+      logoDrawProps = {
+        fmt: getJsPdfImageFormat(brand.logoDataUrl),
+        drawX: boxX + (boxSize - drawW) / 2,
+        drawY: boxY + (boxSize - drawH) / 2,
         drawW,
-        drawH
-      );
-      textLeftX = 44;
+        drawH,
+      };
+      hasValidLogo = true;
     } catch {
-      // Fallback gracefully if image metadata fails
-      textLeftX = 16;
+      hasValidLogo = false;
     }
   }
 
-  // Company Title + Contact Details
-  const maxCompanyTextWidth = 96;
-  pdf.setTextColor(15, 23, 42);
+  const textLeftX = hasValidLogo ? marginX + boxSize + 4.5 : marginX;
+  const maxCompanyTextWidth = Math.max(60, badgeX - textLeftX - 5);
+
   pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(14.5);
-  const bizLines = pdf.splitTextToSize(brand.businessName.toUpperCase(), maxCompanyTextWidth);
-  pdf.text(bizLines.slice(0, 2), textLeftX, 14.5);
+  let bizFontSize = 14;
+  pdf.setFontSize(bizFontSize);
+  let bizLines = pdf.splitTextToSize(brand.businessName.toUpperCase(), maxCompanyTextWidth);
+  if (bizLines.length > 2) {
+    bizFontSize = 11.5;
+    pdf.setFontSize(bizFontSize);
+    bizLines = pdf.splitTextToSize(brand.businessName.toUpperCase(), maxCompanyTextWidth);
+  }
 
-  let infoY = 14.5 + Math.min(bizLines.length, 2) * 5.2;
+  let leftInfoY = 14 + bizLines.length * (bizFontSize * 0.39);
+
   pdf.setFont('helvetica', 'normal');
-  pdf.setFontSize(8.2);
-  pdf.setTextColor(71, 85, 105);
-
+  pdf.setFontSize(8.1);
   const locationStr = [brand.address, brand.city].filter(Boolean).join(', ');
-  if (locationStr) {
-    const locLines = pdf.splitTextToSize(locationStr, maxCompanyTextWidth);
-    pdf.text(locLines.slice(0, 1), textLeftX, infoY);
-    infoY += 4.1;
+  const locLines = locationStr ? pdf.splitTextToSize(locationStr, maxCompanyTextWidth) : [];
+  if (locLines.length > 0) {
+    leftInfoY += locLines.length * 3.8 + 0.6;
   }
 
   const contactBits: string[] = [];
   if (brand.phone) contactBits.push(`Tel: ${brand.phone}`);
   if (brand.email) contactBits.push(brand.email);
-  if (contactBits.length > 0) {
-    const contactLines = pdf.splitTextToSize(contactBits.join('  •  '), maxCompanyTextWidth);
-    pdf.text(contactLines.slice(0, 1), textLeftX, infoY);
-    infoY += 4.1;
+  const contactLines =
+    contactBits.length > 0 ? pdf.splitTextToSize(contactBits.join('  •  '), maxCompanyTextWidth) : [];
+  if (contactLines.length > 0) {
+    leftInfoY += contactLines.length * 3.8 + 0.6;
   }
 
-  if (brand.workspaceCode) {
+  const wsLines = brand.workspaceCode
+    ? pdf.splitTextToSize(`Workspace ID: ${brand.workspaceCode}`, maxCompanyTextWidth)
+    : [];
+  if (wsLines.length > 0) {
+    leftInfoY += wsLines.length * 3.6 + 0.8;
+  }
+
+  const headerBottomY = Math.max(
+    43,
+    leftInfoY + 2.5,
+    badgeTopY + badgeH + 4,
+    hasValidLogo ? boxY + boxSize + 4 : 43
+  );
+
+  // 1) Subtle letterhead backdrop + top accent bar
+  pdf.setFillColor(248, 250, 252);
+  pdf.rect(0, 3.5, pageW, headerBottomY - 3.5, 'F');
+
+  pdf.setFillColor(accent[0], accent[1], accent[2]);
+  pdf.rect(0, 0, pageW, 3.5, 'F');
+
+  // 2) Logo frame + image
+  if (hasValidLogo && logoDrawProps && brand.logoDataUrl) {
+    pdf.setFillColor(255, 255, 255);
+    pdf.setDrawColor(226, 232, 240);
+    pdf.setLineWidth(0.3);
+    pdf.roundedRect(boxX, boxY, boxSize, boxSize, 2, 2, 'FD');
+    pdf.addImage(
+      brand.logoDataUrl,
+      logoDrawProps.fmt,
+      logoDrawProps.drawX,
+      logoDrawProps.drawY,
+      logoDrawProps.drawW,
+      logoDrawProps.drawH
+    );
+  }
+
+  // 3) Company Name & Contact Details (NO slice truncation)
+  let drawY = 14;
+  pdf.setTextColor(15, 23, 42);
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(bizFontSize);
+  pdf.text(bizLines, textLeftX, drawY);
+  drawY += bizLines.length * (bizFontSize * 0.39);
+
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(8.1);
+  pdf.setTextColor(71, 85, 105);
+
+  if (locLines.length > 0) {
+    pdf.text(locLines, textLeftX, drawY);
+    drawY += locLines.length * 3.8 + 0.6;
+  }
+  if (contactLines.length > 0) {
+    pdf.text(contactLines, textLeftX, drawY);
+    drawY += contactLines.length * 3.8 + 0.6;
+  }
+  if (wsLines.length > 0) {
     pdf.setTextColor(accent[0], accent[1], accent[2]);
     pdf.setFont('helvetica', 'bold');
     pdf.setFontSize(7.6);
-    pdf.text(`Workspace ID: ${brand.workspaceCode}`, textLeftX, infoY);
+    pdf.text(wsLines, textLeftX, drawY);
   }
 
-  // Right-side Document / Report Title Card
-  const badgeW = 54;
-  const badgeX = pageW - 16 - badgeW;
+  // 4) Right-side Badge Card + Wrapped Text
   pdf.setFillColor(accent[0], accent[1], accent[2]);
-  pdf.roundedRect(badgeX, 9.5, badgeW, 25, 2.5, 2.5, 'F');
+  pdf.roundedRect(badgeX, badgeTopY, badgeW, badgeH, 2.5, 2.5, 'F');
 
+  const badgeRightTextX = pageW - marginX - badgePadX;
+  let badgeDrawY = badgeTopY + 6;
   pdf.setTextColor(255, 255, 255);
   pdf.setFont('helvetica', 'bold');
-  pdf.setFontSize(12.5);
-  const badgeTitleLines = pdf.splitTextToSize(opts.docBadgeTitle.toUpperCase(), badgeW - 6);
-  pdf.text(badgeTitleLines.slice(0, 2), pageW - 19, 17, { align: 'right' });
+  pdf.setFontSize(badgeTitleSize);
+  pdf.text(badgeTitleLines, badgeRightTextX, badgeDrawY, { align: 'right' });
+  badgeDrawY += badgeTitleLines.length * (badgeTitleSize * 0.42);
 
-  if (opts.docBadgeSub) {
+  if (badgeSubLines.length > 0) {
+    badgeDrawY += 1.2;
     pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(8.5);
-    pdf.text(opts.docBadgeSub, pageW - 19, 25, { align: 'right' });
+    pdf.setFontSize(8.3);
+    pdf.text(badgeSubLines, badgeRightTextX, badgeDrawY, { align: 'right' });
+    badgeDrawY += badgeSubLines.length * 3.8;
   }
-  if (opts.statusText) {
+
+  if (statusLines.length > 0) {
+    badgeDrawY += 1.0;
     pdf.setFont('helvetica', 'normal');
     pdf.setFontSize(7.3);
-    pdf.text(opts.statusText, pageW - 19, 30.5, { align: 'right' });
+    pdf.text(statusLines, badgeRightTextX, badgeDrawY, { align: 'right' });
   }
 
-  // Crisp bottom letterhead divider
+  // 5) Crisp bottom letterhead divider
   pdf.setDrawColor(accent[0], accent[1], accent[2]);
   pdf.setLineWidth(0.7);
-  pdf.line(16, 43, pageW - 16, 43);
+  pdf.line(marginX, headerBottomY, pageW - marginX, headerBottomY);
 
-  return 50;
+  return headerBottomY + 7;
 }
 
 export function drawA4PageFooter(
@@ -226,14 +336,23 @@ export function drawA4PageFooter(
   totalPages: number
 ): void {
   const pageW = 210;
+  const marginX = 16;
+
   pdf.setDrawColor(226, 232, 240);
   pdf.setLineWidth(0.3);
-  pdf.line(16, 282, pageW - 16, 282);
+  pdf.line(marginX, 280, pageW - marginX, 280);
 
   pdf.setFont('helvetica', 'normal');
-  pdf.setFontSize(7.5);
+  pdf.setFontSize(7.4);
   pdf.setTextColor(100, 116, 139);
+
+  const pageLabel = `Page ${pageNumber} of ${totalPages}`;
+  const pageLabelW = pdf.getTextWidth(pageLabel);
+  const maxMetaW = pageW - marginX * 2 - pageLabelW - 6;
+
   const leftMeta = [brand.businessName, brand.phone, brand.email].filter(Boolean).join('  •  ');
-  pdf.text(leftMeta, 16, 287);
-  pdf.text(`Page ${pageNumber} of ${totalPages}`, pageW - 16, 287, { align: 'right' });
+  const wrappedMeta = pdf.splitTextToSize(leftMeta, Math.max(60, maxMetaW));
+
+  pdf.text(wrappedMeta.slice(0, 2), marginX, 285);
+  pdf.text(pageLabel, pageW - marginX, 285, { align: 'right' });
 }

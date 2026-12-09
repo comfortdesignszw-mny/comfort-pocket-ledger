@@ -1501,6 +1501,22 @@ export function updateVendor(
 // ROLE-SCOPED EXPORT & MULTI-STAFF DAILY REPORTING ENGINE
 // -------------------------------------------------------------
 
+function csvCell(value: unknown): string {
+  const str = String(value ?? '').replace(/\r\n|\r|\n/g, ' ');
+  return `"${str.replace(/"/g, '""')}"`;
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.setAttribute('href', url);
+  link.setAttribute('download', filename);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function exportDataAsCsv(): void {
   initDatabase();
   const transactions = getAllTransactions();
@@ -1510,58 +1526,75 @@ export function exportDataAsCsv(): void {
   const tenant = activeSession?.tenant;
   const brand = resolveCompanyBrand(tenant, settingsCache);
 
-  let csvContent = `${brand.businessName.toUpperCase()} - FULL LEDGER EXPORT\n`;
-  csvContent += `Business:,"${brand.businessName}${brand.workspaceCode ? ` (${brand.workspaceCode})` : ''}"\n`;
-  if (brand.phone) csvContent += `Phone / WhatsApp:,"${brand.phone}"\n`;
-  if (brand.email) csvContent += `Email:,"${brand.email}"\n`;
-  if (brand.address || brand.city) csvContent += `Address:,"${[brand.address, brand.city].filter(Boolean).join(', ')}"\n`;
-  if (activeUser) {
-    csvContent += `Exported By:,"${activeUser.displayName} (${activeUser.role.toUpperCase()})"\n\n`;
+  const lines: string[] = [];
+  lines.push(csvCell(`${brand.businessName.toUpperCase()} - FULL LEDGER EXPORT`));
+  lines.push(`Business,${csvCell(`${brand.businessName}${brand.workspaceCode ? ` (${brand.workspaceCode})` : ''}`)}`);
+  if (brand.phone) lines.push(`Phone / WhatsApp,${csvCell(brand.phone)}`);
+  if (brand.email) lines.push(`Email,${csvCell(brand.email)}`);
+  if (brand.address || brand.city) {
+    lines.push(`Address,${csvCell([brand.address, brand.city].filter(Boolean).join(', '))}`);
   }
+  if (activeUser) {
+    lines.push(`Exported By,${csvCell(`${activeUser.displayName} (${activeUser.role.toUpperCase()})`)}`);
+  }
+  lines.push('');
 
-  csvContent += 'Date,Time,Staff Member,Type,Status,Amount (USD),Category/Payment Method,Customer,Description,Notes\n';
+  lines.push('Date,Time,Staff Member,Type,Status,Amount (USD),Category/Payment Method,Customer,Description,Notes');
 
   transactions.forEach((tx) => {
     const d = new Date(tx.createdAt);
     const dateStr = d.toISOString().split('T')[0];
     const timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const staffName = (tx.createdByName || activeUser?.displayName || 'Staff').replace(/"/g, '""');
+    const staffName = tx.createdByName || activeUser?.displayName || 'Staff';
     const debtorName = tx.debtorId ? debtorMap.get(tx.debtorId) || 'Unknown' : '';
     const catOrMethod =
       tx.type === 'expense' ? tx.category || 'Expense' : tx.paymentMethod.toUpperCase();
     const status = tx.isReversed ? 'REVERSED' : 'ACTIVE';
-    const cleanDesc = (tx.description || '').replace(/"/g, '""');
-    const cleanNotes = (tx.notes || '').replace(/"/g, '""');
 
-    csvContent += `"${dateStr}","${timeStr}","${staffName}","${tx.type.toUpperCase()}","${status}","${(
-      tx.amountUsd / 100
-    ).toFixed(2)}","${catOrMethod}","${debtorName}","${cleanDesc}","${cleanNotes}"\n`;
+    lines.push(
+      [
+        csvCell(dateStr),
+        csvCell(timeStr),
+        csvCell(staffName),
+        csvCell(tx.type.toUpperCase()),
+        csvCell(status),
+        csvCell((tx.amountUsd / 100).toFixed(2)),
+        csvCell(catOrMethod),
+        csvCell(debtorName),
+        csvCell(tx.description || ''),
+        csvCell(tx.notes || ''),
+      ].join(',')
+    );
   });
 
   if (!activeUser || activeUser.role !== 'sales_rep') {
-    csvContent += '\n\n--- CUSTOMERS & CREDIT LEDGER ---\n';
-    csvContent += 'Customer Name,Phone Number,Expected Repayment Date,Total Credit Taken (USD),Total Repaid (USD),Current Balance Owed (USD)\n';
+    lines.push('');
+    lines.push('');
+    lines.push('--- CUSTOMERS & CREDIT LEDGER ---');
+    lines.push('Customer Name,Phone Number,Expected Repayment Date,Total Credit Taken (USD),Total Repaid (USD),Current Balance Owed (USD)');
     debtors.forEach((d) => {
       const dueStr = d.expectedRepaymentDate
         ? new Date(d.expectedRepaymentDate).toISOString().split('T')[0]
         : '';
-      csvContent += `"${d.name}","${d.phoneNumber || ''}","${dueStr}","${(d.totalCreditCents / 100).toFixed(
-        2
-      )}","${(d.totalPaidCents / 100).toFixed(2)}","${(d.balanceCents / 100).toFixed(2)}"\n`;
+      lines.push(
+        [
+          csvCell(d.name),
+          csvCell(d.phoneNumber || ''),
+          csvCell(dueStr),
+          csvCell((d.totalCreditCents / 100).toFixed(2)),
+          csvCell((d.totalPaidCents / 100).toFixed(2)),
+          csvCell((d.balanceCents / 100).toFixed(2)),
+        ].join(',')
+      );
     });
   }
 
+  const csvContent = '\uFEFF' + lines.join('\n') + '\n';
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.setAttribute('href', url);
-  link.setAttribute(
-    'download',
+  triggerBlobDownload(
+    blob,
     `pocket_ledger_${activeUser?.role || 'backup'}_${new Date().toISOString().split('T')[0]}.csv`
   );
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
 }
 
 export function exportDailyTransactionsCsv(targetTimestamp?: number, filterUserId?: string): void {
@@ -1605,18 +1638,25 @@ export function exportDailyTransactionsCsv(targetTimestamp?: number, filterUserI
 
   const brand = resolveCompanyBrand(tenant, settingsCache);
   const companyTitle = brand.businessName.toUpperCase();
-  let csvContent = `${companyTitle} - DAILY SALES LOG FOR ${dateIso}\n`;
-  csvContent += `Business:,"${brand.businessName}"\n`;
-  csvContent += `Workspace Code:,"${brand.workspaceCode || 'LOCAL'}"\n`;
-  if (brand.phone) csvContent += `Phone / WhatsApp:,"${brand.phone}"\n`;
-  if (brand.email) csvContent += `Email:,"${brand.email}"\n`;
-  if (brand.address || brand.city) csvContent += `Address:,"${[brand.address, brand.city].filter(Boolean).join(', ')}"\n`;
-  csvContent += `Prepared By:,"${activeUser?.displayName || settingsCache.ownerName || 'Staff'} (${
-    activeUser?.role?.toUpperCase() || 'USER'
-  })"\n`;
-  csvContent += `Generated:,"${new Date().toLocaleString()}"\n\n`;
-
-  csvContent += 'Time,Staff Member,Type,Status,Amount (USD),Payment/Category,Customer,Description,Notes\n';
+  const lines: string[] = [];
+  lines.push(csvCell(`${companyTitle} - DAILY SALES LOG FOR ${dateIso}`));
+  lines.push(`Business,${csvCell(brand.businessName)}`);
+  lines.push(`Workspace Code,${csvCell(brand.workspaceCode || 'LOCAL')}`);
+  if (brand.phone) lines.push(`Phone / WhatsApp,${csvCell(brand.phone)}`);
+  if (brand.email) lines.push(`Email,${csvCell(brand.email)}`);
+  if (brand.address || brand.city) {
+    lines.push(`Address,${csvCell([brand.address, brand.city].filter(Boolean).join(', '))}`);
+  }
+  lines.push(
+    `Prepared By,${csvCell(
+      `${activeUser?.displayName || settingsCache.ownerName || 'Staff'} (${
+        activeUser?.role?.toUpperCase() || 'USER'
+      })`
+    )}`
+  );
+  lines.push(`Generated,${csvCell(new Date().toLocaleString())}`);
+  lines.push('');
+  lines.push('Time,Staff Member,Type,Status,Amount (USD),Payment/Category,Customer,Description,Notes');
 
   const combinedEntries: Array<{
     createdAt: number;
@@ -1715,46 +1755,55 @@ export function exportDailyTransactionsCsv(targetTimestamp?: number, filterUserI
   combinedEntries.sort((a, b) => a.createdAt - b.createdAt);
 
   combinedEntries.forEach((entry) => {
-    const cleanDesc = entry.description.replace(/"/g, '""');
-    const cleanNotes = entry.notes.replace(/"/g, '""');
-    const cleanStaff = entry.staffName.replace(/"/g, '""');
-    csvContent += `"${entry.timeStr}","${cleanStaff}","${entry.type}","${entry.status}","${(
-      entry.amountUsd / 100
-    ).toFixed(2)}","${entry.paymentOrCategory}","${entry.debtorName}","${cleanDesc}","${cleanNotes}"\n`;
+    lines.push(
+      [
+        csvCell(entry.timeStr),
+        csvCell(entry.staffName),
+        csvCell(entry.type),
+        csvCell(entry.status),
+        csvCell((entry.amountUsd / 100).toFixed(2)),
+        csvCell(entry.paymentOrCategory),
+        csvCell(entry.debtorName),
+        csvCell(entry.description),
+        csvCell(entry.notes),
+      ].join(',')
+    );
   });
 
   const totalCollectedDailySalesCents =
     cashSalesCents + ecocashSalesCents + debtorRepaymentsCents;
   const netProfitCents = totalCollectedDailySalesCents - totalExpensesCents;
 
-  csvContent += '\n--- DAILY RECONCILIATION SUMMARY ---\n';
-  csvContent += `Collected Daily Sales (USD),${(totalCollectedDailySalesCents / 100).toFixed(2)}\n`;
-  csvContent += `Cash Sales (USD),${(cashSalesCents / 100).toFixed(2)}\n`;
-  csvContent += `EcoCash Sales (USD),${(ecocashSalesCents / 100).toFixed(2)}\n`;
-  csvContent += `Debt Repayments Collected (USD),${(debtorRepaymentsCents / 100).toFixed(2)}\n`;
-  csvContent += `Total Expenses (USD),${(totalExpensesCents / 100).toFixed(2)}\n`;
-  csvContent += `Net Profit/Loss (USD),${(netProfitCents / 100).toFixed(2)}\n`;
-  csvContent += `Credit Sales Recorded (Debtors A/C) (USD),${(creditSalesCents / 100).toFixed(2)}\n`;
+  lines.push('');
+  lines.push('--- DAILY RECONCILIATION SUMMARY ---');
+  lines.push(`Collected Daily Sales (USD),${csvCell((totalCollectedDailySalesCents / 100).toFixed(2))}`);
+  lines.push(`Cash Sales (USD),${csvCell((cashSalesCents / 100).toFixed(2))}`);
+  lines.push(`EcoCash Sales (USD),${csvCell((ecocashSalesCents / 100).toFixed(2))}`);
+  lines.push(`Debt Repayments Collected (USD),${csvCell((debtorRepaymentsCents / 100).toFixed(2))}`);
+  lines.push(`Total Expenses (USD),${csvCell((totalExpensesCents / 100).toFixed(2))}`);
+  lines.push(`Net Profit/Loss (USD),${csvCell((netProfitCents / 100).toFixed(2))}`);
+  lines.push(`Credit Sales Recorded (Debtors A/C) (USD),${csvCell((creditSalesCents / 100).toFixed(2))}`);
 
   if (!activeUser || activeUser.role !== 'sales_rep') {
-    csvContent += '\n--- PER-STAFF SALES BREAKDOWN ---\n';
-    csvContent += 'Staff Member,Sales Count,Collected Sales (USD),Credit Issued (USD)\n';
+    lines.push('');
+    lines.push('--- PER-STAFF SALES BREAKDOWN ---');
+    lines.push('Staff Member,Sales Count,Collected Sales (USD),Credit Issued (USD)');
     staffTotals.forEach((s) => {
-      csvContent += `"${s.name}",${s.txCount},"${(s.collectedCents / 100).toFixed(2)}","${(
-        s.creditCents / 100
-      ).toFixed(2)}"\n`;
+      lines.push(
+        [
+          csvCell(s.name),
+          csvCell(s.txCount),
+          csvCell((s.collectedCents / 100).toFixed(2)),
+          csvCell((s.creditCents / 100).toFixed(2)),
+        ].join(',')
+      );
     });
   }
 
+  const csvContent = '\uFEFF' + lines.join('\n') + '\n';
   const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.setAttribute('href', url);
   const suffix = activeUser?.role === 'sales_rep' ? `_${activeUser.username}` : '_all_staff';
-  link.setAttribute('download', `daily_sales_log_${dateIso}${suffix}.csv`);
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+  triggerBlobDownload(blob, `daily_sales_log_${dateIso}${suffix}.csv`);
 }
 
 export function exportDailyTransactionsJson(targetTimestamp?: number, filterUserId?: string): void {
@@ -1831,13 +1880,7 @@ export function exportDailyTransactionsJson(targetTimestamp?: number, filterUser
 
   const jsonString = JSON.stringify(dailyExport, null, 2);
   const blob = new Blob([jsonString], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.setAttribute('href', url);
-  link.setAttribute('download', `daily_sales_log_${dateIso}.json`);
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+  triggerBlobDownload(blob, `daily_sales_log_${dateIso}.json`);
 }
 
 export function exportFullJsonBackup(): void {
@@ -1856,16 +1899,10 @@ export function exportFullJsonBackup(): void {
 
   const jsonString = JSON.stringify(fullBackup, null, 2);
   const blob = new Blob([jsonString], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.setAttribute('href', url);
-  link.setAttribute(
-    'download',
+  triggerBlobDownload(
+    blob,
     `pocket_ledger_database_${new Date().toISOString().split('T')[0]}.json`
   );
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
 }
 
 export function clearEntireDatabase(): void {
@@ -2184,67 +2221,89 @@ export function exportPeriodReportCsv(params: {
   const endStr = new Date(params.endMs).toISOString().split('T')[0];
   const companyTitle = brand.businessName.toUpperCase();
 
-  let csv = `${companyTitle} - ${params.reportTitle.toUpperCase()}\n`;
-  csv += `Company Name:,"${brand.businessName}"\n`;
-  if (brand.workspaceCode) csv += `Workspace Code:,"${brand.workspaceCode}"\n`;
-  if (brand.phone) csv += `Phone / WhatsApp:,"${brand.phone}"\n`;
-  if (brand.email) csv += `Email:,"${brand.email}"\n`;
+  const lines: string[] = [];
+  lines.push(csvCell(`${companyTitle} - ${params.reportTitle.toUpperCase()}`));
+  lines.push(`Company Name,${csvCell(brand.businessName)}`);
+  if (brand.workspaceCode) lines.push(`Workspace Code,${csvCell(brand.workspaceCode)}`);
+  if (brand.phone) lines.push(`Phone / WhatsApp,${csvCell(brand.phone)}`);
+  if (brand.email) lines.push(`Email,${csvCell(brand.email)}`);
   if (brand.address || brand.city) {
-    csv += `Address:,"${[brand.address, brand.city].filter(Boolean).join(', ')}"\n`;
+    lines.push(`Address,${csvCell([brand.address, brand.city].filter(Boolean).join(', '))}`);
   }
-  csv += `Interval:,"${params.interval.toUpperCase()} (${startStr} to ${endStr})"\n`;
-  csv += `Compiled By:,"${activeUser?.displayName || 'Manager'} (${activeUser?.role?.toUpperCase() || 'STAFF'})"\n`;
-  csv += `Generated At:,"${new Date().toLocaleString()}"\n\n`;
+  lines.push(`Interval,${csvCell(`${params.interval.toUpperCase()} (${startStr} to ${endStr})`)}`);
+  lines.push(
+    `Compiled By,${csvCell(
+      `${activeUser?.displayName || 'Manager'} (${activeUser?.role?.toUpperCase() || 'STAFF'})`
+    )}`
+  );
+  lines.push(`Generated At,${csvCell(new Date().toLocaleString())}`);
+  lines.push('');
 
-  csv += '--- FINANCIAL SUMMARY ---\n';
-  csv += `Collected Sales Total (USD),${(report.collectedSalesCents / 100).toFixed(2)}\n`;
-  csv += `Cash Sales (USD),${(report.cashSalesCents / 100).toFixed(2)}\n`;
-  csv += `EcoCash Sales (USD),${(report.ecocashSalesCents / 100).toFixed(2)}\n`;
-  csv += `Debt Repayments Collected (USD),${(report.debtRepaymentsCents / 100).toFixed(2)}\n`;
-  csv += `Credit Sales Issued (Debtors A/C) (USD),${(report.creditSalesCents / 100).toFixed(2)}\n`;
-  csv += `Total Expenses (USD),${(report.totalExpensesCents / 100).toFixed(2)}\n`;
-  csv += `Net Profit / Loss (USD),${(report.netProfitCents / 100).toFixed(2)}\n\n`;
+  lines.push('--- FINANCIAL SUMMARY ---');
+  lines.push(`Collected Sales Total (USD),${csvCell((report.collectedSalesCents / 100).toFixed(2))}`);
+  lines.push(`Cash Sales (USD),${csvCell((report.cashSalesCents / 100).toFixed(2))}`);
+  lines.push(`EcoCash Sales (USD),${csvCell((report.ecocashSalesCents / 100).toFixed(2))}`);
+  lines.push(`Debt Repayments Collected (USD),${csvCell((report.debtRepaymentsCents / 100).toFixed(2))}`);
+  lines.push(`Credit Sales Issued (Debtors A/C) (USD),${csvCell((report.creditSalesCents / 100).toFixed(2))}`);
+  lines.push(`Total Expenses (USD),${csvCell((report.totalExpensesCents / 100).toFixed(2))}`);
+  lines.push(`Net Profit / Loss (USD),${csvCell((report.netProfitCents / 100).toFixed(2))}`);
+  lines.push('');
 
   if (report.intervalBuckets.length > 0) {
-    csv += '--- INTERVAL BREAKDOWN ---\n';
-    csv += 'Period,Transactions,Collected Sales (USD),Credit Issued (USD),Expenses (USD),Net (USD)\n';
+    lines.push('--- INTERVAL BREAKDOWN ---');
+    lines.push('Period,Transactions,Collected Sales (USD),Credit Issued (USD),Expenses (USD),Net (USD)');
     report.intervalBuckets.forEach((b) => {
-      csv += `"${b.label}",${b.txCount},"${(b.collectedCents / 100).toFixed(2)}","${(
-        b.creditCents / 100
-      ).toFixed(2)}","${(b.expenseCents / 100).toFixed(2)}","${(b.netCents / 100).toFixed(2)}"\n`;
+      lines.push(
+        [
+          csvCell(b.label),
+          csvCell(b.txCount),
+          csvCell((b.collectedCents / 100).toFixed(2)),
+          csvCell((b.creditCents / 100).toFixed(2)),
+          csvCell((b.expenseCents / 100).toFixed(2)),
+          csvCell((b.netCents / 100).toFixed(2)),
+        ].join(',')
+      );
     });
-    csv += '\n';
+    lines.push('');
   }
 
   if (report.staffBreakdown.length > 0 && activeUser?.role !== 'sales_rep') {
-    csv += '--- STAFF PERFORMANCE BREAKDOWN ---\n';
-    csv += 'Staff Member,Records Count,Collected Sales (USD),Credit Issued (USD),Expenses (USD)\n';
+    lines.push('--- STAFF PERFORMANCE BREAKDOWN ---');
+    lines.push('Staff Member,Records Count,Collected Sales (USD),Credit Issued (USD),Expenses (USD)');
     report.staffBreakdown.forEach((s) => {
-      csv += `"${s.name}",${s.txCount},"${(s.collectedCents / 100).toFixed(2)}","${(
-        s.creditCents / 100
-      ).toFixed(2)}","${(s.expenseCents / 100).toFixed(2)}"\n`;
+      lines.push(
+        [
+          csvCell(s.name),
+          csvCell(s.txCount),
+          csvCell((s.collectedCents / 100).toFixed(2)),
+          csvCell((s.creditCents / 100).toFixed(2)),
+          csvCell((s.expenseCents / 100).toFixed(2)),
+        ].join(',')
+      );
     });
-    csv += '\n';
+    lines.push('');
   }
 
-  csv += '--- ITEMIZED TRANSACTIONS ---\n';
-  csv += 'Date & Time,Staff Member,Type,Status,Amount (USD),Payment/Category,Customer,Description,Notes\n';
+  lines.push('--- ITEMIZED TRANSACTIONS ---');
+  lines.push('Date & Time,Staff Member,Type,Status,Amount (USD),Payment/Category,Customer,Description,Notes');
   report.entries.forEach((e) => {
-    const dt = new Date(e.createdAt).toLocaleString().replace(/"/g, '""');
-    const st = e.staffName.replace(/"/g, '""');
-    const cust = e.customerName.replace(/"/g, '""');
-    const desc = e.description.replace(/"/g, '""');
-    const notes = e.notes.replace(/"/g, '""');
-    csv += `"${dt}","${st}","${e.entryType}","${e.status}","${(e.amountUsd / 100).toFixed(2)}","${e.paymentOrCategory}","${cust}","${desc}","${notes}"\n`;
+    lines.push(
+      [
+        csvCell(new Date(e.createdAt).toLocaleString()),
+        csvCell(e.staffName),
+        csvCell(e.entryType),
+        csvCell(e.status),
+        csvCell((e.amountUsd / 100).toFixed(2)),
+        csvCell(e.paymentOrCategory),
+        csvCell(e.customerName),
+        csvCell(e.description),
+        csvCell(e.notes),
+      ].join(',')
+    );
   });
 
   const slug = (tenant?.businessName || 'workspace').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+  const csv = '\uFEFF' + lines.join('\n') + '\n';
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.setAttribute('href', url);
-  link.setAttribute('download', `${slug}_${params.interval}_report_${startStr}_to_${endStr}.csv`);
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+  triggerBlobDownload(blob, `${slug}_${params.interval}_report_${startStr}_to_${endStr}.csv`);
 }
