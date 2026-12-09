@@ -58,6 +58,8 @@ import {
   getAllEditRequests,
   getAuditLogsLocal,
   setAuditLogsLocal,
+  cacheLogoDataUrlLocally,
+  clearCachedLogo,
 } from '../db/storage';
 import {
   apiUpdateTenant,
@@ -69,6 +71,7 @@ import {
   apiApproveEditRequest,
   apiRejectEditRequest,
   apiGetAuditLogs,
+  apiRunRetentionMaintenance,
   apiLogin,
   apiLogout,
   tryRestoreSession,
@@ -78,7 +81,11 @@ import {
 } from '../db/api';
 import { syncWithServer, subscribeToSyncState, type SyncState } from '../db/sync';
 import { formatUsd, formatDate, hashPin } from '../utils/formatters';
-import { processLogoFileToPngDataUrl, resolveCompanyBrand } from '../utils/pdfLetterhead';
+import {
+  getBrandLogoDisplaySrc,
+  processLogoFileToPngDataUrl,
+  resolveCompanyBrand,
+} from '../utils/pdfLetterhead';
 import type { Translations } from '../i18n/translations';
 import { usePwaInstall } from '../hooks/usePwaInstall';
 
@@ -143,13 +150,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [email, setEmail] = useState(activeTenant?.email || settings.email || '');
   const [address, setAddress] = useState(activeTenant?.address || settings.address || '');
   const [city, setCity] = useState(activeTenant?.city || settings.city || '');
-  const [logoDataUrl, setLogoDataUrl] = useState<string | null>(
-    activeTenant?.logoDataUrl ?? settings.logoDataUrl ?? null
-  );
+  const [logoAction, setLogoAction] = useState<'unchanged' | 'replace' | 'remove'>('unchanged');
+  const [pendingLogoDataUrl, setPendingLogoDataUrl] = useState<string | null>(null);
   const [logoUploadError, setLogoUploadError] = useState('');
   const [isSavingOrg, setIsSavingOrg] = useState(false);
   const [isSavedProfile, setIsSavedProfile] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
+
+  const savedLogoSrc = getBrandLogoDisplaySrc(activeTenant, settings);
+  const logoPreviewSrc =
+    logoAction === 'remove'
+      ? null
+      : logoAction === 'replace'
+      ? pendingLogoDataUrl
+      : savedLogoSrc;
 
   // Staff provisioning (Admin)
   const [showAddStaff, setShowAddStaff] = useState(false);
@@ -176,9 +190,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [reviewNotesMap, setReviewNotesMap] = useState<Record<string, string>>({});
   const [processingReqId, setProcessingReqId] = useState<string | null>(null);
 
-  // Audit log drawer
+  // Audit log drawer & retention maintenance
   const [showAuditLogs, setShowAuditLogs] = useState(false);
   const [loadingAudit, setLoadingAudit] = useState(false);
+  const [runningRetention, setRunningRetention] = useState(false);
 
   // Self-service Secret PIN change
   const [currentSecretPin, setCurrentSecretPin] = useState('');
@@ -211,7 +226,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       setEmail(activeTenant.email || '');
       setAddress(activeTenant.address || '');
       setCity(activeTenant.city || '');
-      setLogoDataUrl(activeTenant.logoDataUrl ?? null);
+      setLogoAction('unchanged');
+      setPendingLogoDataUrl(null);
     }
   }, [
     activeTenant?.id,
@@ -220,6 +236,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     activeTenant?.email,
     activeTenant?.address,
     activeTenant?.city,
+    activeTenant?.logoKey,
+    activeTenant?.logoUrl,
     activeTenant?.logoDataUrl,
   ]);
 
@@ -313,7 +331,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setLogoUploadError('');
     try {
       const processed = await processLogoFileToPngDataUrl(file);
-      setLogoDataUrl(processed);
+      setPendingLogoDataUrl(processed);
+      setLogoAction('replace');
     } catch (err) {
       setLogoUploadError(err instanceof Error ? err.message : 'Failed to process logo image');
     }
@@ -325,7 +344,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     setIsSavingOrg(true);
     try {
       updateVendor(businessName, activeUser?.displayName || '', address, city, phoneWhatsapp);
-      updateAppSettings({ email: email.trim(), logoDataUrl });
+      if (logoAction === 'replace') {
+        updateAppSettings({ email: email.trim(), logoDataUrl: pendingLogoDataUrl });
+      } else if (logoAction === 'remove') {
+        updateAppSettings({ email: email.trim(), logoDataUrl: null });
+      } else {
+        updateAppSettings({ email: email.trim() });
+      }
       if (!getAuthToken()) {
         await tryRestoreSession();
       }
@@ -338,9 +363,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             phoneWhatsapp: phoneWhatsapp.trim(),
             email: email.trim(),
             city: city.trim(),
-            logoDataUrl,
+            ...(logoAction === 'replace'
+              ? { logoDataUrl: pendingLogoDataUrl }
+              : logoAction === 'remove'
+              ? { logoDataUrl: null }
+              : {}),
           });
+          if (logoAction === 'replace' && pendingLogoDataUrl && res.tenant.logoKey) {
+            cacheLogoDataUrlLocally(res.tenant.id, res.tenant.logoKey, pendingLogoDataUrl);
+          } else if (logoAction === 'remove') {
+            clearCachedLogo(res.tenant.id);
+          }
           updateActiveTenantLocal(res.tenant);
+          setLogoAction('unchanged');
+          setPendingLogoDataUrl(null);
           syncedRemote = true;
         } catch (netErr) {
           if (!isNetworkOrGatewayError(netErr)) {
@@ -356,7 +392,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           phoneWhatsapp: phoneWhatsapp.trim(),
           email: email.trim(),
           city: city.trim(),
-          logoDataUrl,
+          ...(logoAction === 'replace'
+            ? { logoDataUrl: pendingLogoDataUrl }
+            : logoAction === 'remove'
+            ? { logoKey: null, logoUrl: null, logoDataUrl: null }
+            : {}),
         });
       }
       setIsSavedProfile(true);
@@ -546,6 +586,32 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       } finally {
         setLoadingAudit(false);
       }
+    }
+  };
+
+  const handleRunRetention = async () => {
+    if (!isAdmin || runningRetention) return;
+    if (!getAuthToken()) {
+      await tryRestoreSession();
+    }
+    if (!getAuthToken() || !navigator.onLine) {
+      notify('Online Admin session required to archive and prune logs.');
+      return;
+    }
+    setRunningRetention(true);
+    try {
+      const report = await apiRunRetentionMaintenance();
+      notify(
+        `Retention complete: archived ${report.archiveKeys.length} batch(es), pruned ${report.deletedNotifications} old alerts & ${report.deletedAuditLogs} old audit logs.`
+      );
+      if (showAuditLogs) {
+        const res = await apiGetAuditLogs();
+        setAuditLogsLocal(res.logs);
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Failed to run retention maintenance');
+    } finally {
+      setRunningRetention(false);
     }
   };
 
@@ -800,9 +866,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl space-y-2.5" id="company-logo-upload-box">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-3 min-w-0">
-                  {logoDataUrl ? (
+                  {logoPreviewSrc ? (
                     <img
-                      src={logoDataUrl}
+                      src={logoPreviewSrc}
                       alt="Company Logo Preview"
                       className="w-12 h-12 rounded-xl object-contain bg-white border border-slate-300 p-1 shrink-0"
                     />
@@ -814,7 +880,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <div className="min-w-0">
                     <span className="text-xs font-bold text-slate-800 block">{t.companyLogo}</span>
                     <span className="text-[10px] text-slate-500 block">
-                      Printed on PDF Reports, Receipts, Invoices & Quotations
+                      Stored in R2 object storage • Printed on all PDF Documents
                     </span>
                   </div>
                 </div>
@@ -825,7 +891,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                   >
                     <Upload className="w-3.5 h-3.5" />
-                    <span>{logoDataUrl ? 'Change' : 'Upload'}</span>
+                    <span>{logoPreviewSrc ? 'Change' : 'Upload'}</span>
                   </label>
                   <input
                     id="company-logo-input"
@@ -834,11 +900,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     onChange={handleLogoFileChange}
                     className="hidden"
                   />
-                  {logoDataUrl && (
+                  {logoPreviewSrc && (
                     <button
                       type="button"
                       id="clear-company-logo-btn"
-                      onClick={() => setLogoDataUrl(null)}
+                      onClick={() => {
+                        setPendingLogoDataUrl(null);
+                        setLogoAction('remove');
+                      }}
                       className="px-2 py-1.5 bg-white border border-slate-300 text-slate-600 hover:text-rose-600 rounded-xl text-[11px] font-bold"
                     >
                       Remove
@@ -1713,24 +1782,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           </button>
 
           {showAuditLogs && (
-            <div className="space-y-1.5 max-h-60 overflow-y-auto pt-2 border-t border-slate-100">
-              {loadingAudit ? (
-                <p className="text-xs text-slate-400 text-center py-3">Loading audit events...</p>
-              ) : auditLogs.length === 0 ? (
-                <p className="text-xs text-slate-400 text-center py-3">No audit events synced yet.</p>
-              ) : (
-                auditLogs.map((log) => (
-                  <div key={log.id} className="p-2 bg-slate-50 rounded-xl border border-slate-200 text-[11px]">
-                    <div className="flex items-center justify-between font-bold text-slate-800">
-                      <span>{log.action.replace(/_/g, ' ')}</span>
-                      <span className="text-[10px] text-slate-400">{formatDate(log.created_at)}</span>
+            <div className="space-y-2 pt-2 border-t border-slate-100">
+              <div className="flex items-center justify-between gap-2 pb-1">
+                <span className="text-[10px] font-semibold text-slate-500">
+                  Retention policy: 90d alerts, 180d audit logs archived to R2
+                </span>
+                <button
+                  type="button"
+                  id="run-retention-maintenance-btn"
+                  onClick={handleRunRetention}
+                  disabled={runningRetention}
+                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-indigo-50 text-indigo-700 border border-slate-200 text-[10px] font-bold disabled:opacity-50 shrink-0"
+                >
+                  {runningRetention ? 'Archiving...' : 'Archive & Prune Old Logs'}
+                </button>
+              </div>
+              <div className="space-y-1.5 max-h-60 overflow-y-auto">
+                {loadingAudit ? (
+                  <p className="text-xs text-slate-400 text-center py-3">Loading audit events...</p>
+                ) : auditLogs.length === 0 ? (
+                  <p className="text-xs text-slate-400 text-center py-3">No audit events synced yet.</p>
+                ) : (
+                  auditLogs.map((log) => (
+                    <div key={log.id} className="p-2 bg-slate-50 rounded-xl border border-slate-200 text-[11px]">
+                      <div className="flex items-center justify-between font-bold text-slate-800">
+                        <span>{log.action.replace(/_/g, ' ')}</span>
+                        <span className="text-[10px] text-slate-400">{formatDate(log.created_at)}</span>
+                      </div>
+                      <p className="text-slate-600 mt-0.5">
+                        Actor: {log.actor_name || log.actor_user_id} • {log.details || log.target_type}
+                      </p>
                     </div>
-                    <p className="text-slate-600 mt-0.5">
-                      Actor: {log.actor_name || log.actor_user_id} • {log.details || log.target_type}
-                    </p>
-                  </div>
-                ))
-              )}
+                  ))
+                )}
+              </div>
             </div>
           )}
         </div>

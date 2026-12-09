@@ -76,6 +76,7 @@ import {
   acknowledgeReminderCycle,
 } from './utils/scheduledReminders';
 import { formatUsd } from './utils/formatters';
+import { getBrandLogoDisplaySrc } from './utils/pdfLetterhead';
 import { translations } from './i18n/translations';
 import { usePwaInstall } from './hooks/usePwaInstall';
 import { AuthView } from './views/AuthView';
@@ -526,7 +527,7 @@ export default function App() {
         {/* Brand Block */}
         <div className="p-4 border-b border-slate-800 flex items-center gap-3">
           <img
-            src={activeTenant.logoDataUrl || '/icon-192.png'}
+            src={getBrandLogoDisplaySrc(activeTenant) || '/icon-192.png'}
             alt={activeTenant.businessName || 'PocketLedger'}
             className="w-10 h-10 rounded-xl border border-indigo-400/40 shrink-0 object-contain bg-white p-0.5"
           />
@@ -632,7 +633,7 @@ export default function App() {
         <header className="bg-indigo-600 text-white px-3.5 sm:px-6 py-3 shadow-md shrink-0 sticky top-0 z-20 flex items-center justify-between border-b border-indigo-700 gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <img
-              src={activeTenant.logoDataUrl || '/icon-192.png'}
+              src={getBrandLogoDisplaySrc(activeTenant) || '/icon-192.png'}
               alt="PocketLedger"
               className="w-9 h-9 rounded-2xl border border-indigo-300/40 shrink-0 shadow-xs object-contain bg-white lg:hidden"
             />

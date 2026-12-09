@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS tenants (
   phone_whatsapp TEXT NOT NULL DEFAULT '',
   email TEXT NOT NULL DEFAULT '',
   city TEXT NOT NULL DEFAULT 'Harare',
-  logo_data_url TEXT,
+  logo_key TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -167,6 +167,7 @@ CREATE TABLE IF NOT EXISTS invoices_quotes (
 );
 
 CREATE INDEX IF NOT EXISTS idx_invoices_tenant ON invoices_quotes(tenant_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_invoices_tenant_doc_number ON invoices_quotes(tenant_id, doc_number);
 
 CREATE TABLE IF NOT EXISTS audit_logs (
   id TEXT PRIMARY KEY,
@@ -182,6 +183,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_tenant ON audit_logs(tenant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_created_at ON audit_logs(created_at);
 
 CREATE TABLE IF NOT EXISTS workspace_notifications (
   id TEXT PRIMARY KEY,
@@ -200,6 +202,7 @@ CREATE TABLE IF NOT EXISTS workspace_notifications (
 );
 
 CREATE INDEX IF NOT EXISTS idx_notif_tenant ON workspace_notifications(tenant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_notif_created_at ON workspace_notifications(created_at);
 
 CREATE TABLE IF NOT EXISTS notification_reads (
   notification_id TEXT NOT NULL,

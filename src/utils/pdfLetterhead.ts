@@ -18,10 +18,25 @@ export interface CompanyBrandInfo {
   logoDataUrl: string | null;
 }
 
+function readLocalCachedLogoDataUrl(tenantId?: string | null): string | null {
+  if (!tenantId || typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(`pocket_ledger_logo_cache_${tenantId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { key?: string; dataUrl?: string };
+    return typeof parsed?.dataUrl === 'string' && parsed.dataUrl.startsWith('data:image/')
+      ? parsed.dataUrl
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export function resolveCompanyBrand(
   tenant?: Tenant | null,
   settings?: Partial<AppSettings> | null
 ): CompanyBrandInfo {
+  const cachedLogo = tenant?.logoKey ? readLocalCachedLogoDataUrl(tenant.id) : null;
   return {
     businessName:
       (tenant?.businessName || settings?.businessName || 'Comfort Pocket Ledger').trim(),
@@ -30,8 +45,17 @@ export function resolveCompanyBrand(
     phone: (tenant?.phoneWhatsapp || settings?.phoneNumber || '').trim(),
     email: (tenant?.email || settings?.email || '').trim(),
     workspaceCode: (tenant?.workspaceCode || '').trim(),
-    logoDataUrl: tenant?.logoDataUrl || settings?.logoDataUrl || null,
+    logoDataUrl: tenant?.logoDataUrl || cachedLogo || settings?.logoDataUrl || null,
   };
+}
+
+export function getBrandLogoDisplaySrc(
+  tenant?: Tenant | null,
+  settings?: Partial<AppSettings> | null
+): string | null {
+  if (tenant?.logoUrl) return tenant.logoUrl;
+  const cachedLogo = tenant?.logoKey ? readLocalCachedLogoDataUrl(tenant.id) : null;
+  return tenant?.logoDataUrl || cachedLogo || settings?.logoDataUrl || null;
 }
 
 /**

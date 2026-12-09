@@ -40,7 +40,7 @@ import {
 } from '../db/storage';
 import { apiListUsers } from '../db/api';
 import { generatePeriodReportPdf } from '../utils/reportGenerator';
-import { resolveCompanyBrand } from '../utils/pdfLetterhead';
+import { getBrandLogoDisplaySrc, resolveCompanyBrand } from '../utils/pdfLetterhead';
 import { formatUsd } from '../utils/formatters';
 import type { Translations } from '../i18n/translations';
 
@@ -233,9 +233,9 @@ export const ReportsView = ({
         className="bg-white p-3.5 rounded-3xl border-2 border-indigo-100 shadow-2xs flex items-center gap-3"
         id="reports-letterhead-preview"
       >
-        {brand.logoDataUrl ? (
+        {getBrandLogoDisplaySrc(tenant, settings) ? (
           <img
-            src={brand.logoDataUrl}
+            src={getBrandLogoDisplaySrc(tenant, settings) || ''}
             alt={brand.businessName}
             className="w-12 h-12 rounded-2xl object-contain border border-slate-200 bg-white p-1 shrink-0"
           />

@@ -2,17 +2,14 @@
  * @license
  * SPDX-License-Identifier: Apache-2.0
  *
- * Cloudflare Pages Functions Catch-All API Handler (`/api/*`)
- * Mirrors all Express routes for native Cloudflare Pages deployment.
+ * Cloudflare Workers & Pages Catch-All API Handler (`/api/*`)
+ * Pure Web Standards (zero Node.js built-ins) for native Cloudflare runtime compatibility.
  *
- * Supports BOTH:
- * 1. Cloudflare Dashboard -> Settings -> Variables and Secrets:
- *    - CLOUDFLARE_ACCOUNT_ID
- *    - CLOUDFLARE_D1_DATABASE_NAME (or D1_DATABASE_NAME)
- *    - CLOUDFLARE_D1_DATABASE_ID (or D1_DATABASE_ID)
- *    - CLOUDFLARE_API_TOKEN
- *    - SESSION_SECRET (or AUTH_TOKEN_SECRET)
- * 2. Optional Native Cloudflare D1 Binding (`env.MY_DATABASE_BINDING` or `env.DB`)
+ * Bindings & Secrets supported:
+ * - D1: env.MY_DATABASE_BINDING / env.DB, or REST via CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN + D1_DATABASE_ID/NAME
+ * - R2: env.LOGOS_BUCKET / env.R2_BUCKET / env.MY_R2_BUCKET, or REST via CLOUDFLARE_ACCOUNT_ID + CLOUDFLARE_API_TOKEN + CLOUDFLARE_R2_BUCKET_NAME
+ * - Auth: SESSION_SECRET (or AUTH_TOKEN_SECRET)
+ * - Retention: NOTIFICATION_RETENTION_DAYS (90-180, default 90), AUDIT_LOG_RETENTION_DAYS (90-365, default 180)
  */
 
 type SqlParam = string | number | null;
@@ -29,17 +26,39 @@ interface D1DatabaseLike {
   prepare(query: string): D1PreparedStatementLike;
 }
 
+interface R2ObjectBodyLike {
+  arrayBuffer(): Promise<ArrayBuffer>;
+  httpMetadata?: { contentType?: string };
+}
+
+interface R2BucketLike {
+  put(
+    key: string,
+    value: ArrayBuffer | Uint8Array | string,
+    options?: { httpMetadata?: { contentType?: string } }
+  ): Promise<unknown>;
+  get(key: string): Promise<R2ObjectBodyLike | null>;
+  delete(keys: string | string[]): Promise<void>;
+}
+
 export interface CloudflareEnv {
   MY_DATABASE_BINDING?: D1DatabaseLike;
   DB?: D1DatabaseLike;
+  LOGOS_BUCKET?: R2BucketLike;
+  R2_BUCKET?: R2BucketLike;
+  MY_R2_BUCKET?: R2BucketLike;
   CLOUDFLARE_ACCOUNT_ID?: string;
   CLOUDFLARE_D1_DATABASE_ID?: string;
   D1_DATABASE_ID?: string;
   CLOUDFLARE_D1_DATABASE_NAME?: string;
   D1_DATABASE_NAME?: string;
+  CLOUDFLARE_R2_BUCKET_NAME?: string;
+  R2_BUCKET_NAME?: string;
   CLOUDFLARE_API_TOKEN?: string;
   SESSION_SECRET?: string;
   AUTH_TOKEN_SECRET?: string;
+  NOTIFICATION_RETENTION_DAYS?: string;
+  AUDIT_LOG_RETENTION_DAYS?: string;
 }
 
 export interface PagesContext {
@@ -64,10 +83,13 @@ interface TenantRow {
   phone_whatsapp: string;
   email?: string;
   city: string;
-  logo_data_url?: string | null;
+  logo_key?: string | null;
   created_at: number;
   updated_at: number;
 }
+
+const TENANT_SELECT_COLS =
+  'id, workspace_code, business_name, address, phone_whatsapp, email, city, logo_key, created_at, updated_at';
 
 interface UserRow {
   id: string;
@@ -413,7 +435,60 @@ function createDbClient(env: CloudflareEnv) {
   };
 }
 
-function validateLogoDataUrl(raw: unknown): { ok: true; value: string | null } | { ok: false; error: string } {
+const LOGO_KEY_REGEX = /^logos\/[a-zA-Z0-9_-]+\/logo_\d+_[a-f0-9]+\.(png|jpg|webp)$/;
+const ARCHIVE_KEY_REGEX = /^archives\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+\.json$/;
+
+function isValidLogoKey(key: string | null | undefined): key is string {
+  return typeof key === 'string' && LOGO_KEY_REGEX.test(key);
+}
+
+function isValidR2Key(key: string | null | undefined): key is string {
+  return typeof key === 'string' && (LOGO_KEY_REGEX.test(key) || ARCHIVE_KEY_REGEX.test(key));
+}
+
+function buildLogoObjectKey(tenantId: string, ext: 'png' | 'jpg' | 'webp'): string {
+  const safeTenantId = tenantId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const rnd = new Uint8Array(4);
+  crypto.getRandomValues(rnd);
+  return `logos/${safeTenantId}/logo_${Date.now()}_${bytesToHex(rnd)}.${ext}`;
+}
+
+function buildArchiveObjectKey(tenantId: string, kind: 'notifications' | 'audit_logs'): string {
+  const safeTenantId = tenantId.replace(/[^a-zA-Z0-9_-]/g, '');
+  const dateStr = new Date().toISOString().split('T')[0];
+  const rnd = new Uint8Array(4);
+  crypto.getRandomValues(rnd);
+  return `archives/${safeTenantId}/${kind}_${dateStr}_${bytesToHex(rnd)}.json`;
+}
+
+function getR2Binding(env: CloudflareEnv): R2BucketLike | undefined {
+  return env.LOGOS_BUCKET || env.R2_BUCKET || env.MY_R2_BUCKET;
+}
+
+function getR2RestConfig(env: CloudflareEnv): { accountId: string; apiToken: string; bucket: string } | null {
+  const accountId = env.CLOUDFLARE_ACCOUNT_ID?.trim() || '';
+  const apiToken = env.CLOUDFLARE_API_TOKEN?.trim() || '';
+  const bucket = env.CLOUDFLARE_R2_BUCKET_NAME?.trim() || env.R2_BUCKET_NAME?.trim() || '';
+  if (accountId && apiToken && bucket) {
+    return { accountId, apiToken, bucket };
+  }
+  return null;
+}
+
+function hasR2Available(env: CloudflareEnv): boolean {
+  return Boolean(getR2Binding(env) || getR2RestConfig(env));
+}
+
+function getContentTypeFromKey(key: string): string {
+  if (key.endsWith('.png')) return 'image/png';
+  if (key.endsWith('.webp')) return 'image/webp';
+  if (key.endsWith('.json')) return 'application/json; charset=utf-8';
+  return 'image/jpeg';
+}
+
+function parseValidatedLogoDataUrl(raw: unknown):
+  | { ok: true; value: { bytes: Uint8Array; contentType: string; ext: 'png' | 'jpg' | 'webp' } | null }
+  | { ok: false; error: string } {
   if (raw === undefined || raw === null || raw === '') {
     return { ok: true, value: null };
   }
@@ -425,13 +500,129 @@ function validateLogoDataUrl(raw: unknown): { ok: true; value: string | null } |
   if (trimmed.length > 380_000) {
     return { ok: false, error: 'Company logo image is too large (max ~280KB)' };
   }
-  if (!/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+  const match = trimmed.match(/^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) {
     return { ok: false, error: 'Logo must be a PNG, JPEG, or WebP image' };
   }
-  return { ok: true, value: trimmed };
+  const rawFmt = match[1].toLowerCase();
+  const ext: 'png' | 'jpg' | 'webp' =
+    rawFmt === 'webp' ? 'webp' : rawFmt === 'png' ? 'png' : 'jpg';
+  const contentType =
+    ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+
+  let bin: string;
+  try {
+    bin = atob(match[2]);
+  } catch {
+    return { ok: false, error: 'Invalid base64 image payload' };
+  }
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  if (bytes.length === 0 || bytes.length > 290_000) {
+    return { ok: false, error: 'Company logo binary size exceeds limit (max 280KB)' };
+  }
+  return { ok: true, value: { bytes, contentType, ext } };
+}
+
+async function r2PutObject(
+  env: CloudflareEnv,
+  key: string,
+  body: Uint8Array | string,
+  contentType: string
+): Promise<void> {
+  if (!isValidR2Key(key)) {
+    throw new Error('Invalid R2 object key');
+  }
+  const bucket = getR2Binding(env);
+  if (bucket) {
+    await bucket.put(key, body, { httpMetadata: { contentType } });
+    return;
+  }
+  const rest = getR2RestConfig(env);
+  if (rest) {
+    const endpoint = `https://api.cloudflare.com/client/v4/accounts/${rest.accountId}/r2/buckets/${encodeURIComponent(
+      rest.bucket
+    )}/objects/${key}`;
+    const res = await fetch(endpoint, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${rest.apiToken}`,
+        'Content-Type': contentType,
+      },
+      body: typeof body === 'string' ? body : new Uint8Array(body),
+    });
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(`Cloudflare R2 PUT failed (${res.status}): ${txt}`);
+    }
+    return;
+  }
+  throw new Error(
+    'Cloudflare R2 bucket is not configured. Bind LOGOS_BUCKET in wrangler.jsonc or set CLOUDFLARE_R2_BUCKET_NAME.'
+  );
+}
+
+async function r2GetObject(
+  env: CloudflareEnv,
+  key: string
+): Promise<{ bytes: Uint8Array; contentType: string } | null> {
+  if (!isValidR2Key(key)) return null;
+  const bucket = getR2Binding(env);
+  if (bucket) {
+    const obj = await bucket.get(key);
+    if (!obj) return null;
+    const arr = await obj.arrayBuffer();
+    return {
+      bytes: new Uint8Array(arr),
+      contentType: obj.httpMetadata?.contentType || getContentTypeFromKey(key),
+    };
+  }
+  const rest = getR2RestConfig(env);
+  if (rest) {
+    const endpoint = `https://api.cloudflare.com/client/v4/accounts/${rest.accountId}/r2/buckets/${encodeURIComponent(
+      rest.bucket
+    )}/objects/${key}`;
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${rest.apiToken}` },
+    });
+    if (res.status === 404) return null;
+    if (!res.ok) {
+      const txt = await res.text();
+      throw new Error(`Cloudflare R2 GET failed (${res.status}): ${txt}`);
+    }
+    const arr = await res.arrayBuffer();
+    return {
+      bytes: new Uint8Array(arr),
+      contentType: res.headers.get('content-type') || getContentTypeFromKey(key),
+    };
+  }
+  return null;
+}
+
+async function r2DeleteObject(env: CloudflareEnv, key: string | null | undefined): Promise<void> {
+  if (!isValidR2Key(key)) return;
+  const bucket = getR2Binding(env);
+  if (bucket) {
+    await bucket.delete(key).catch(() => {});
+    return;
+  }
+  const rest = getR2RestConfig(env);
+  if (rest) {
+    const endpoint = `https://api.cloudflare.com/client/v4/accounts/${rest.accountId}/r2/buckets/${encodeURIComponent(
+      rest.bucket
+    )}/objects/${key}`;
+    await fetch(endpoint, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${rest.apiToken}` },
+    }).catch(() => {});
+  }
 }
 
 function serializeTenant(row: TenantRow) {
+  const validKey = isValidLogoKey(row.logo_key) ? row.logo_key : null;
   return {
     id: row.id,
     workspaceCode: row.workspace_code,
@@ -440,7 +631,8 @@ function serializeTenant(row: TenantRow) {
     phoneWhatsapp: row.phone_whatsapp,
     email: row.email || '',
     city: row.city,
-    logoDataUrl: row.logo_data_url || null,
+    logoKey: validKey,
+    logoUrl: validKey ? `/api/logos/${validKey.slice('logos/'.length)}` : null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -460,6 +652,286 @@ function serializeUser(row: Omit<UserRow, 'pin_hash'>) {
   };
 }
 
+type DbClient = ReturnType<typeof createDbClient>;
+
+async function ensureUniqueInvoiceIndexForDb(db: DbClient): Promise<void> {
+  try {
+    await db.run(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_invoices_tenant_doc_number ON invoices_quotes(tenant_id, doc_number)'
+    );
+  } catch {
+    try {
+      const rows = await db.all<{ id: string; tenant_id: string; doc_number: string }>(
+        'SELECT id, tenant_id, doc_number FROM invoices_quotes ORDER BY created_at ASC, id ASC'
+      );
+      const seen = new Set<string>();
+      let bump = 1;
+      for (const r of rows) {
+        let key = `${r.tenant_id}::${r.doc_number}`;
+        if (seen.has(key)) {
+          let candidate = `${r.doc_number}-DUP-${bump++}`;
+          while (seen.has(`${r.tenant_id}::${candidate}`)) {
+            candidate = `${r.doc_number}-DUP-${bump++}`;
+          }
+          await db.run('UPDATE invoices_quotes SET doc_number = ? WHERE id = ?', [candidate, r.id]);
+          key = `${r.tenant_id}::${candidate}`;
+        }
+        seen.add(key);
+      }
+      await db.run(
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_invoices_tenant_doc_number ON invoices_quotes(tenant_id, doc_number)'
+      );
+    } catch {
+      // Ignore if invoices_quotes table does not exist yet
+    }
+  }
+}
+
+async function ensureSchemaEvolutionForDb(db: DbClient): Promise<void> {
+  const safeExec = async (sql: string) => {
+    try {
+      await db.run(sql);
+    } catch {
+      // Ignore if column/table/index already exists
+    }
+  };
+  await safeExec(`ALTER TABLE tenants ADD COLUMN email TEXT NOT NULL DEFAULT ''`);
+  await safeExec(`ALTER TABLE tenants ADD COLUMN logo_key TEXT`);
+  await safeExec(`ALTER TABLE debtors ADD COLUMN expected_repayment_date INTEGER`);
+  await safeExec(`ALTER TABLE debtors ADD COLUMN notes TEXT`);
+  await safeExec(`ALTER TABLE invoices_quotes ADD COLUMN reminder_sent_at INTEGER`);
+  await safeExec(`CREATE TABLE IF NOT EXISTS workspace_notifications (
+    id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
+    tx_id TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    actor_user_id TEXT NOT NULL,
+    actor_name TEXT NOT NULL,
+    amount_usd INTEGER NOT NULL DEFAULT 0,
+    payment_method TEXT,
+    details_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+  )`);
+  await safeExec(`CREATE INDEX IF NOT EXISTS idx_notifications_tenant ON workspace_notifications(tenant_id, created_at DESC)`);
+  await safeExec(`CREATE INDEX IF NOT EXISTS idx_notif_created_at ON workspace_notifications(created_at)`);
+  await safeExec(`CREATE INDEX IF NOT EXISTS idx_audit_created_at ON audit_logs(created_at)`);
+  await safeExec(`CREATE TABLE IF NOT EXISTS notification_reads (
+    notification_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    tenant_id TEXT NOT NULL,
+    read_at INTEGER NOT NULL,
+    PRIMARY KEY (notification_id, user_id)
+  )`);
+  await safeExec(`CREATE INDEX IF NOT EXISTS idx_notification_reads_user ON notification_reads(user_id, tenant_id)`);
+  await ensureUniqueInvoiceIndexForDb(db);
+}
+
+async function migrateLegacyLogosToR2(
+  db: DbClient,
+  env: CloudflareEnv,
+  tenantId?: string
+): Promise<number> {
+  if (!hasR2Available(env)) return 0;
+  let migrated = 0;
+  try {
+    const rows = tenantId
+      ? await db.all<{ id: string; logo_key: string | null; logo_data_url: string | null }>(
+          `SELECT id, logo_key, logo_data_url FROM tenants
+           WHERE id = ? AND logo_key IS NULL AND logo_data_url IS NOT NULL AND logo_data_url != ''`,
+          [tenantId]
+        )
+      : await db.all<{ id: string; logo_key: string | null; logo_data_url: string | null }>(
+          `SELECT id, logo_key, logo_data_url FROM tenants
+           WHERE logo_key IS NULL AND logo_data_url IS NOT NULL AND logo_data_url != ''`
+        );
+
+    for (const row of rows) {
+      const parsed = parseValidatedLogoDataUrl(row.logo_data_url);
+      if (!parsed.ok || !parsed.value) {
+        await db.run('UPDATE tenants SET logo_data_url = NULL WHERE id = ?', [row.id]);
+        continue;
+      }
+      const key = buildLogoObjectKey(row.id, parsed.value.ext);
+      await r2PutObject(env, key, parsed.value.bytes, parsed.value.contentType);
+      await db.run(
+        'UPDATE tenants SET logo_key = ?, logo_data_url = NULL, updated_at = ? WHERE id = ?',
+        [key, Date.now(), row.id]
+      );
+      migrated++;
+    }
+  } catch {
+    // Legacy logo_data_url column may not exist on fresh schemas — ignore cleanly
+  }
+  return migrated;
+}
+
+export interface RetentionReport {
+  ok: boolean;
+  notificationRetentionDays: number;
+  auditLogRetentionDays: number;
+  migratedLogos: number;
+  archivedNotifications: number;
+  deletedNotifications: number;
+  deletedNotificationReads: number;
+  archivedAuditLogs: number;
+  deletedAuditLogs: number;
+  archiveKeys: string[];
+  ranAt: number;
+}
+
+export async function runRetentionMaintenance(
+  env: CloudflareEnv,
+  opts?: { tenantId?: string; notificationDays?: number; auditDays?: number }
+): Promise<RetentionReport> {
+  const db = createDbClient(env);
+  await ensureSchemaEvolutionForDb(db);
+
+  const rawNotifDays =
+    opts?.notificationDays ?? Number(env.NOTIFICATION_RETENTION_DAYS || 90);
+  const notificationRetentionDays = Math.min(
+    180,
+    Math.max(90, Number.isFinite(rawNotifDays) ? Math.round(rawNotifDays) : 90)
+  );
+
+  const rawAuditDays =
+    opts?.auditDays ?? Number(env.AUDIT_LOG_RETENTION_DAYS || 180);
+  const auditLogRetentionDays = Math.min(
+    365,
+    Math.max(90, Number.isFinite(rawAuditDays) ? Math.round(rawAuditDays) : 180)
+  );
+
+  const now = Date.now();
+  const notifCutoff = now - notificationRetentionDays * 86_400_000;
+  const auditCutoff = now - auditLogRetentionDays * 86_400_000;
+  const r2Ready = hasR2Available(env);
+
+  const migratedLogos = await migrateLegacyLogosToR2(db, env, opts?.tenantId);
+
+  let archivedNotifications = 0;
+  let deletedNotifications = 0;
+  let deletedNotificationReads = 0;
+  let archivedAuditLogs = 0;
+  let deletedAuditLogs = 0;
+  const archiveKeys: string[] = [];
+
+  // 1. Archive & Delete workspace_notifications (and child notification_reads) older than 90-180 days
+  const notifBatchLimit = 500;
+  for (let round = 0; round < 20; round++) {
+    const expiredNotifs = opts?.tenantId
+      ? await db.all<Record<string, unknown>>(
+          `SELECT * FROM workspace_notifications
+           WHERE tenant_id = ? AND created_at < ?
+           ORDER BY created_at ASC LIMIT ?`,
+          [opts.tenantId, notifCutoff, notifBatchLimit]
+        )
+      : await db.all<Record<string, unknown>>(
+          `SELECT * FROM workspace_notifications
+           WHERE created_at < ?
+           ORDER BY created_at ASC LIMIT ?`,
+          [notifCutoff, notifBatchLimit]
+        );
+
+    if (expiredNotifs.length === 0) break;
+
+    if (r2Ready) {
+      const byTenant = new Map<string, Array<Record<string, unknown>>>();
+      for (const row of expiredNotifs) {
+        const tid = String(row.tenant_id || '');
+        if (!tid) continue;
+        const arr = byTenant.get(tid) || [];
+        arr.push(row);
+        byTenant.set(tid, arr);
+      }
+      for (const [tid, rows] of byTenant.entries()) {
+        const key = buildArchiveObjectKey(tid, 'notifications');
+        await r2PutObject(
+          env,
+          key,
+          JSON.stringify({ archivedAt: now, retentionDays: notificationRetentionDays, count: rows.length, rows }),
+          'application/json; charset=utf-8'
+        );
+        archiveKeys.push(key);
+        archivedNotifications += rows.length;
+      }
+    }
+
+    for (const row of expiredNotifs) {
+      const nid = String(row.id);
+      const readsRes = await db.run('DELETE FROM notification_reads WHERE notification_id = ?', [nid]);
+      deletedNotificationReads += readsRes.changes;
+      const delRes = await db.run('DELETE FROM workspace_notifications WHERE id = ?', [nid]);
+      deletedNotifications += delRes.changes;
+    }
+
+    if (expiredNotifs.length < notifBatchLimit) break;
+  }
+
+  // 2. Archive to R2 & Delete audit_logs older than retention cutoff (default 180 days)
+  const auditBatchLimit = 500;
+  for (let round = 0; round < 20; round++) {
+    const expiredAudits = opts?.tenantId
+      ? await db.all<Record<string, unknown>>(
+          `SELECT * FROM audit_logs
+           WHERE tenant_id = ? AND created_at < ?
+           ORDER BY created_at ASC LIMIT ?`,
+          [opts.tenantId, auditCutoff, auditBatchLimit]
+        )
+      : await db.all<Record<string, unknown>>(
+          `SELECT * FROM audit_logs
+           WHERE created_at < ?
+           ORDER BY created_at ASC LIMIT ?`,
+          [auditCutoff, auditBatchLimit]
+        );
+
+    if (expiredAudits.length === 0) break;
+
+    if (r2Ready) {
+      const byTenant = new Map<string, Array<Record<string, unknown>>>();
+      for (const row of expiredAudits) {
+        const tid = String(row.tenant_id || '');
+        if (!tid) continue;
+        const arr = byTenant.get(tid) || [];
+        arr.push(row);
+        byTenant.set(tid, arr);
+      }
+      for (const [tid, rows] of byTenant.entries()) {
+        const key = buildArchiveObjectKey(tid, 'audit_logs');
+        await r2PutObject(
+          env,
+          key,
+          JSON.stringify({ archivedAt: now, retentionDays: auditLogRetentionDays, count: rows.length, rows }),
+          'application/json; charset=utf-8'
+        );
+        archiveKeys.push(key);
+        archivedAuditLogs += rows.length;
+      }
+    }
+
+    for (const row of expiredAudits) {
+      const delRes = await db.run('DELETE FROM audit_logs WHERE id = ?', [String(row.id)]);
+      deletedAuditLogs += delRes.changes;
+    }
+
+    if (expiredAudits.length < auditBatchLimit) break;
+  }
+
+  return {
+    ok: true,
+    notificationRetentionDays,
+    auditLogRetentionDays,
+    migratedLogos,
+    archivedNotifications,
+    deletedNotifications,
+    deletedNotificationReads,
+    archivedAuditLogs,
+    deletedAuditLogs,
+    archiveKeys,
+    ranAt: now,
+  };
+}
+
 export async function onRequest(context: PagesContext): Promise<Response> {
   const { request, env } = context;
   const url = new URL(request.url);
@@ -473,41 +945,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
   const db = createDbClient(env);
 
   async function ensureSchemaEvolution(): Promise<void> {
-    const safeExec = async (sql: string) => {
-      try {
-        await db.run(sql);
-      } catch {
-        // Ignore if column/table/index already exists
-      }
-    };
-    await safeExec(`ALTER TABLE tenants ADD COLUMN email TEXT NOT NULL DEFAULT ''`);
-    await safeExec(`ALTER TABLE tenants ADD COLUMN logo_data_url TEXT`);
-    await safeExec(`ALTER TABLE debtors ADD COLUMN expected_repayment_date INTEGER`);
-    await safeExec(`ALTER TABLE debtors ADD COLUMN notes TEXT`);
-    await safeExec(`ALTER TABLE invoices_quotes ADD COLUMN reminder_sent_at INTEGER`);
-    await safeExec(`CREATE TABLE IF NOT EXISTS workspace_notifications (
-      id TEXT PRIMARY KEY,
-      tenant_id TEXT NOT NULL,
-      tx_id TEXT NOT NULL,
-      event_type TEXT NOT NULL,
-      title TEXT NOT NULL,
-      message TEXT NOT NULL,
-      actor_user_id TEXT NOT NULL,
-      actor_name TEXT NOT NULL,
-      amount_usd INTEGER NOT NULL DEFAULT 0,
-      payment_method TEXT,
-      details_json TEXT NOT NULL,
-      created_at INTEGER NOT NULL
-    )`);
-    await safeExec(`CREATE INDEX IF NOT EXISTS idx_notifications_tenant ON workspace_notifications(tenant_id, created_at DESC)`);
-    await safeExec(`CREATE TABLE IF NOT EXISTS notification_reads (
-      notification_id TEXT NOT NULL,
-      user_id TEXT NOT NULL,
-      tenant_id TEXT NOT NULL,
-      read_at INTEGER NOT NULL,
-      PRIMARY KEY (notification_id, user_id)
-    )`);
-    await safeExec(`CREATE INDEX IF NOT EXISTS idx_notification_reads_user ON notification_reads(user_id, tenant_id)`);
+    await ensureSchemaEvolutionForDb(db);
   }
 
   async function writeWorkspaceNotification(params: {
@@ -649,7 +1087,29 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         runtime: 'cloudflare_worker',
         databaseEngine: hasBinding ? 'cloudflare_d1_binding' : hasSecretCfg ? 'cloudflare_d1_rest' : 'unconfigured',
         databaseName: env.CLOUDFLARE_D1_DATABASE_NAME || env.D1_DATABASE_NAME || bindingName,
+        r2StorageConfigured: hasR2Available(env),
         timestamp: Date.now(),
+      });
+    }
+
+    // 1b. Public R2 Tenant Logo Streaming (strictly validated key + immutable cache)
+    const logoMatch = path.match(/^\/api\/logos\/([a-zA-Z0-9_-]+)\/(logo_\d+_[a-f0-9]+\.(?:png|jpg|webp))$/);
+    if ((method === 'GET' || method === 'HEAD') && logoMatch) {
+      const key = `logos/${logoMatch[1]}/${logoMatch[2]}`;
+      if (!isValidLogoKey(key)) {
+        return json({ error: 'Invalid logo path' }, 400);
+      }
+      const obj = await r2GetObject(env, key);
+      if (!obj) {
+        return json({ error: 'Logo not found' }, 404);
+      }
+      return new Response(method === 'HEAD' ? null : new Uint8Array(obj.bytes), {
+        status: 200,
+        headers: {
+          'Content-Type': obj.contentType,
+          'Cache-Control': 'public, max-age=31536000, immutable',
+          'X-Content-Type-Options': 'nosniff',
+        },
       });
     }
 
@@ -673,7 +1133,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       if (typeof pin !== 'string' || !/^\d{4}$/.test(pin)) {
         return json({ error: 'PIN must be exactly 4 numeric digits' }, 400);
       }
-      const logoCheck = validateLogoDataUrl(logoDataUrl);
+      const logoCheck = parseValidatedLogoDataUrl(logoDataUrl);
       if (logoCheck.ok === false) {
         return json({ error: logoCheck.error }, 400);
       }
@@ -707,7 +1167,13 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           : adminUsername.trim();
       const cleanEmail = typeof email === 'string' ? email.trim() : '';
 
-      const insertTenantSql = `INSERT INTO tenants (id, workspace_code, business_name, address, phone_whatsapp, email, city, logo_data_url, created_at, updated_at)
+      let uploadedLogoKey: string | null = null;
+      if (logoCheck.value) {
+        uploadedLogoKey = buildLogoObjectKey(tenantId, logoCheck.value.ext);
+        await r2PutObject(env, uploadedLogoKey, logoCheck.value.bytes, logoCheck.value.contentType);
+      }
+
+      const insertTenantSql = `INSERT INTO tenants (id, workspace_code, business_name, address, phone_whatsapp, email, city, logo_key, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
       const insertTenantParams: SqlParam[] = [
         tenantId,
@@ -717,7 +1183,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         phoneWhatsapp.trim(),
         cleanEmail,
         typeof city === 'string' && city.trim() ? city.trim() : 'Harare',
-        logoCheck.value,
+        uploadedLogoKey,
         now,
         now,
       ];
@@ -729,6 +1195,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           await ensureSchemaEvolution();
           await db.run(insertTenantSql, insertTenantParams);
         } else {
+          if (uploadedLogoKey) await r2DeleteObject(env, uploadedLogoKey);
           throw err;
         }
       }
@@ -750,7 +1217,10 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         details: `Created business workspace ${cleanBizName} (${workspaceCode})`,
       });
 
-      const tenantRow = await db.get<TenantRow>('SELECT * FROM tenants WHERE id = ?', [tenantId]);
+      const tenantRow = await db.get<TenantRow>(
+        `SELECT ${TENANT_SELECT_COLS} FROM tenants WHERE id = ?`,
+        [tenantId]
+      );
       const userRow = await db.get<UserRow>('SELECT * FROM users WHERE id = ?', [userId]);
       if (!tenantRow || !userRow) return json({ error: 'Failed to retrieve workspace' }, 500);
 
@@ -776,11 +1246,26 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       }
 
       const cleanWs = workspaceIdentifier.trim();
-      const tenantRow = await db.get<TenantRow>(
-        `SELECT * FROM tenants
-         WHERE UPPER(workspace_code) = UPPER(?) OR LOWER(business_name) = LOWER(?) OR id = ?`,
-        [cleanWs, cleanWs, cleanWs]
-      );
+      let tenantRow: TenantRow | undefined;
+      try {
+        tenantRow = await db.get<TenantRow>(
+          `SELECT ${TENANT_SELECT_COLS} FROM tenants
+           WHERE UPPER(workspace_code) = UPPER(?) OR LOWER(business_name) = LOWER(?) OR id = ?`,
+          [cleanWs, cleanWs, cleanWs]
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (msg.includes('no such column')) {
+          await ensureSchemaEvolution();
+          tenantRow = await db.get<TenantRow>(
+            `SELECT ${TENANT_SELECT_COLS} FROM tenants
+             WHERE UPPER(workspace_code) = UPPER(?) OR LOWER(business_name) = LOWER(?) OR id = ?`,
+            [cleanWs, cleanWs, cleanWs]
+          );
+        } else {
+          throw err;
+        }
+      }
       if (!tenantRow) {
         return json({ error: 'Business workspace not found. Check Workspace Code or Business Name.' }, 401);
       }
@@ -792,6 +1277,16 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       );
       if (!userRow || userRow.is_active !== 1 || !(await verifyPinPbkdf2(pin, userRow.pin_hash))) {
         return json({ error: 'Invalid username or 4-digit PIN' }, 401);
+      }
+
+      if (!tenantRow.logo_key) {
+        const migrated = await migrateLegacyLogosToR2(db, env, tenantRow.id);
+        if (migrated > 0) {
+          tenantRow =
+            (await db.get<TenantRow>(`SELECT ${TENANT_SELECT_COLS} FROM tenants WHERE id = ?`, [
+              tenantRow.id,
+            ])) || tenantRow;
+        }
       }
 
       const token = await issueBearerToken(env, userRow);
@@ -822,7 +1317,10 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           'Set-Cookie': buildSessionCookieHeader(null, request),
         });
       }
-      const tenantRow = await db.get<TenantRow>('SELECT * FROM tenants WHERE id = ?', [decoded.tid]);
+      let tenantRow = await db.get<TenantRow>(
+        `SELECT ${TENANT_SELECT_COLS} FROM tenants WHERE id = ?`,
+        [decoded.tid]
+      );
       const userRow = await db.get<UserRow>(
         'SELECT * FROM users WHERE id = ? AND tenant_id = ?',
         [decoded.uid, decoded.tid]
@@ -831,6 +1329,15 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         return json({ error: 'Account inactive or not found' }, 401, {
           'Set-Cookie': buildSessionCookieHeader(null, request),
         });
+      }
+      if (!tenantRow.logo_key) {
+        const migrated = await migrateLegacyLogosToR2(db, env, tenantRow.id);
+        if (migrated > 0) {
+          tenantRow =
+            (await db.get<TenantRow>(`SELECT ${TENANT_SELECT_COLS} FROM tenants WHERE id = ?`, [
+              tenantRow.id,
+            ])) || tenantRow;
+        }
       }
       const refreshedToken = await issueBearerToken(env, userRow);
       return json(
@@ -895,9 +1402,21 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     }
 
     if (method === 'GET' && path === '/api/auth/me') {
-      const tenantRow = await db.get<TenantRow>('SELECT * FROM tenants WHERE id = ?', [authUser.tenantId]);
+      let tenantRow = await db.get<TenantRow>(
+        `SELECT ${TENANT_SELECT_COLS} FROM tenants WHERE id = ?`,
+        [authUser.tenantId]
+      );
       const userRow = await db.get<UserRow>('SELECT * FROM users WHERE id = ?', [authUser.userId]);
       if (!tenantRow || !userRow) return json({ error: 'Workspace or user not found' }, 404);
+      if (!tenantRow.logo_key) {
+        const migrated = await migrateLegacyLogosToR2(db, env, tenantRow.id);
+        if (migrated > 0) {
+          tenantRow =
+            (await db.get<TenantRow>(`SELECT ${TENANT_SELECT_COLS} FROM tenants WHERE id = ?`, [
+              tenantRow.id,
+            ])) || tenantRow;
+        }
+      }
       return json({ tenant: serializeTenant(tenantRow), user: serializeUser(userRow) });
     }
 
@@ -918,9 +1437,25 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       if (typeof businessName !== 'string' || !businessName.trim()) {
         return json({ error: 'Business Name is required' }, 400);
       }
-      const logoCheck = logoDataUrl !== undefined ? validateLogoDataUrl(logoDataUrl) : null;
+      const logoCheck = logoDataUrl !== undefined ? parseValidatedLogoDataUrl(logoDataUrl) : null;
       if (logoCheck && logoCheck.ok === false) {
         return json({ error: logoCheck.error }, 400);
+      }
+
+      const currentTenant = await db.get<TenantRow>(
+        `SELECT ${TENANT_SELECT_COLS} FROM tenants WHERE id = ?`,
+        [authUser.tenantId]
+      );
+      const prevLogoKey = currentTenant?.logo_key || null;
+      let nextLogoKey = prevLogoKey;
+
+      if (logoDataUrl !== undefined) {
+        if (logoCheck && logoCheck.ok && logoCheck.value) {
+          nextLogoKey = buildLogoObjectKey(authUser.tenantId, logoCheck.value.ext);
+          await r2PutObject(env, nextLogoKey, logoCheck.value.bytes, logoCheck.value.contentType);
+        } else {
+          nextLogoKey = null;
+        }
       }
 
       const updateParams: SqlParam[] = [
@@ -931,9 +1466,9 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         typeof city === 'string' && city.trim() ? city.trim() : 'Harare',
       ];
       let updateSql = `UPDATE tenants SET business_name = ?, address = ?, phone_whatsapp = ?, email = ?, city = ?, updated_at = ? WHERE id = ?`;
-      if (logoCheck && logoCheck.ok) {
-        updateSql = `UPDATE tenants SET business_name = ?, address = ?, phone_whatsapp = ?, email = ?, city = ?, logo_data_url = ?, updated_at = ? WHERE id = ?`;
-        updateParams.push(logoCheck.value);
+      if (logoDataUrl !== undefined) {
+        updateSql = `UPDATE tenants SET business_name = ?, address = ?, phone_whatsapp = ?, email = ?, city = ?, logo_key = ?, updated_at = ? WHERE id = ?`;
+        updateParams.push(nextLogoKey);
       }
       updateParams.push(Date.now(), authUser.tenantId);
 
@@ -945,7 +1480,21 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           await ensureSchemaEvolution();
           await db.run(updateSql, updateParams);
         } else {
+          if (nextLogoKey && nextLogoKey !== prevLogoKey) {
+            await r2DeleteObject(env, nextLogoKey);
+          }
           throw err;
+        }
+      }
+
+      if (logoDataUrl !== undefined && prevLogoKey && prevLogoKey !== nextLogoKey) {
+        await r2DeleteObject(env, prevLogoKey);
+      }
+      if (logoDataUrl !== undefined) {
+        try {
+          await db.run('UPDATE tenants SET logo_data_url = NULL WHERE id = ?', [authUser.tenantId]);
+        } catch {
+          // ignore if legacy column does not exist
         }
       }
 
@@ -958,14 +1507,77 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         targetId: authUser.tenantId,
         details: `Updated business profile: ${businessName.trim()}`,
       });
-      const updated = await db.get<TenantRow>('SELECT * FROM tenants WHERE id = ?', [authUser.tenantId]);
+      const updated = await db.get<TenantRow>(
+        `SELECT ${TENANT_SELECT_COLS} FROM tenants WHERE id = ?`,
+        [authUser.tenantId]
+      );
+      return json({ tenant: serializeTenant(updated!) });
+    }
+
+    if (method === 'POST' && path === '/api/tenant/logo') {
+      if (authUser.role !== 'admin') return json({ error: 'Admin permission required' }, 403);
+      const { logoDataUrl } = (await request.json()) as { logoDataUrl?: unknown };
+      const parsed = parseValidatedLogoDataUrl(logoDataUrl);
+      if (parsed.ok === false) {
+        return json({ error: parsed.error }, 400);
+      }
+
+      const currentTenant = await db.get<TenantRow>(
+        `SELECT ${TENANT_SELECT_COLS} FROM tenants WHERE id = ?`,
+        [authUser.tenantId]
+      );
+      if (!currentTenant) return json({ error: 'Workspace not found' }, 404);
+      const prevLogoKey = currentTenant.logo_key || null;
+
+      let nextLogoKey: string | null = null;
+      if (parsed.value) {
+        nextLogoKey = buildLogoObjectKey(authUser.tenantId, parsed.value.ext);
+        await r2PutObject(env, nextLogoKey, parsed.value.bytes, parsed.value.contentType);
+      }
+
+      try {
+        await db.run('UPDATE tenants SET logo_key = ?, updated_at = ? WHERE id = ?', [
+          nextLogoKey,
+          Date.now(),
+          authUser.tenantId,
+        ]);
+      } catch (err) {
+        if (nextLogoKey) await r2DeleteObject(env, nextLogoKey);
+        throw err;
+      }
+
+      if (prevLogoKey && prevLogoKey !== nextLogoKey) {
+        await r2DeleteObject(env, prevLogoKey);
+      }
+      try {
+        await db.run('UPDATE tenants SET logo_data_url = NULL WHERE id = ?', [authUser.tenantId]);
+      } catch {
+        // ignore
+      }
+
+      await writeAuditLog({
+        tenantId: authUser.tenantId,
+        actorUserId: authUser.userId,
+        actorName: authUser.displayName,
+        action: nextLogoKey ? 'TENANT_LOGO_UPDATED' : 'TENANT_LOGO_REMOVED',
+        targetType: 'tenant',
+        targetId: authUser.tenantId,
+        details: nextLogoKey ? `Uploaded logo to R2 (${nextLogoKey})` : 'Removed company logo',
+      });
+      const updated = await db.get<TenantRow>(
+        `SELECT ${TENANT_SELECT_COLS} FROM tenants WHERE id = ?`,
+        [authUser.tenantId]
+      );
       return json({ tenant: serializeTenant(updated!) });
     }
 
     if (method === 'DELETE' && path === '/api/tenant') {
       if (authUser.role !== 'admin') return json({ error: 'Admin permission required' }, 403);
       const tenantId = authUser.tenantId;
-      const existingTenant = await db.get<{ id: string }>('SELECT id FROM tenants WHERE id = ?', [tenantId]);
+      const existingTenant = await db.get<{ id: string; logo_key: string | null }>(
+        'SELECT id, logo_key FROM tenants WHERE id = ?',
+        [tenantId]
+      );
       if (!existingTenant) {
         return json({ error: 'Workspace not found' }, 404);
       }
@@ -981,6 +1593,10 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       await db.run('DELETE FROM stock_items WHERE tenant_id = ?', [tenantId]);
       await db.run('DELETE FROM users WHERE tenant_id = ?', [tenantId]);
       await db.run('DELETE FROM tenants WHERE id = ?', [tenantId]);
+
+      if (existingTenant.logo_key) {
+        await r2DeleteObject(env, existingTenant.logo_key);
+      }
 
       return json(
         { ok: true, deletedTenantId: tenantId },
@@ -1509,37 +2125,90 @@ export async function onRequest(context: PagesContext): Promise<Response> {
             ]
           );
         } else {
-          await db.run(
-            `INSERT INTO invoices_quotes (
-               id, tenant_id, doc_type, doc_number, created_by_user_id, created_by_name,
-               customer_id, customer_name, customer_phone, customer_address, items_json,
-               subtotal_usd, discount_usd, total_usd, status, due_or_valid_until, reminder_sent_at,
-               notes, converted_tx_id, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              id,
-              authUser.tenantId,
-              docType,
-              typeof inv.docNumber === 'string' ? inv.docNumber : `${docType === 'invoice' ? 'INV' : 'QUO'}-${Date.now().toString().slice(-4)}`,
-              authUser.userId,
-              authUser.displayName,
-              typeof inv.customerId === 'string' ? inv.customerId : null,
-              inv.customerName.trim(),
-              typeof inv.customerPhone === 'string' ? inv.customerPhone : null,
-              typeof inv.customerAddress === 'string' ? inv.customerAddress : null,
-              JSON.stringify(Array.isArray(inv.items) ? inv.items : []),
-              typeof inv.subtotalUsd === 'number' ? inv.subtotalUsd : 0,
-              typeof inv.discountUsd === 'number' ? inv.discountUsd : 0,
-              typeof inv.totalUsd === 'number' ? inv.totalUsd : 0,
-              status,
-              typeof inv.dueOrValidUntil === 'number' ? inv.dueOrValidUntil : null,
-              typeof inv.reminderSentAt === 'number' ? inv.reminderSentAt : null,
-              typeof inv.notes === 'string' ? inv.notes : null,
-              typeof inv.convertedTxId === 'string' ? inv.convertedTxId : null,
-              typeof inv.createdAt === 'number' ? inv.createdAt : now,
-              now,
-            ]
+          const requestedDocNumber =
+            typeof inv.docNumber === 'string' && inv.docNumber.trim()
+              ? inv.docNumber.trim()
+              : `${docType === 'invoice' ? 'INV' : 'QUO'}-${Date.now().toString().slice(-4)}`;
+
+          let candidateDocNumber = requestedDocNumber;
+          const dup = await db.get<{ id: string }>(
+            'SELECT id FROM invoices_quotes WHERE tenant_id = ? AND doc_number = ?',
+            [authUser.tenantId, candidateDocNumber]
           );
+          if (dup && dup.id !== id) {
+            const prefixMatch = requestedDocNumber.match(/^([A-Za-z]+-)(\d+)$/);
+            if (prefixMatch) {
+              const prefix = prefixMatch[1];
+              const existingNums = await db.all<{ doc_number: string }>(
+                'SELECT doc_number FROM invoices_quotes WHERE tenant_id = ? AND doc_number LIKE ?',
+                [authUser.tenantId, `${prefix}%`]
+              );
+              let maxSeq = Number(prefixMatch[2]) || 0;
+              const usedSet = new Set(existingNums.map((r) => r.doc_number));
+              for (const r of existingNums) {
+                const m = r.doc_number.match(/^([A-Za-z]+-)(\d+)$/);
+                if (m && m[1] === prefix) {
+                  const n = Number(m[2]);
+                  if (n > maxSeq) maxSeq = n;
+                }
+              }
+              let nextSeq = maxSeq + 1;
+              candidateDocNumber = `${prefix}${String(nextSeq).padStart(prefixMatch[2].length, '0')}`;
+              while (usedSet.has(candidateDocNumber)) {
+                nextSeq++;
+                candidateDocNumber = `${prefix}${String(nextSeq).padStart(prefixMatch[2].length, '0')}`;
+              }
+            } else {
+              candidateDocNumber = `${requestedDocNumber}-${id.slice(-4).toUpperCase()}`;
+            }
+          }
+
+          const insertInvoice = async (docNum: string) => {
+            await db.run(
+              `INSERT INTO invoices_quotes (
+                 id, tenant_id, doc_type, doc_number, created_by_user_id, created_by_name,
+                 customer_id, customer_name, customer_phone, customer_address, items_json,
+                 subtotal_usd, discount_usd, total_usd, status, due_or_valid_until, reminder_sent_at,
+                 notes, converted_tx_id, created_at, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                id,
+                authUser.tenantId,
+                docType,
+                docNum,
+                authUser.userId,
+                authUser.displayName,
+                typeof inv.customerId === 'string' ? inv.customerId : null,
+                String(inv.customerName || '').trim(),
+                typeof inv.customerPhone === 'string' ? inv.customerPhone : null,
+                typeof inv.customerAddress === 'string' ? inv.customerAddress : null,
+                JSON.stringify(Array.isArray(inv.items) ? inv.items : []),
+                typeof inv.subtotalUsd === 'number' ? inv.subtotalUsd : 0,
+                typeof inv.discountUsd === 'number' ? inv.discountUsd : 0,
+                typeof inv.totalUsd === 'number' ? inv.totalUsd : 0,
+                status,
+                typeof inv.dueOrValidUntil === 'number' ? inv.dueOrValidUntil : null,
+                typeof inv.reminderSentAt === 'number' ? inv.reminderSentAt : null,
+                typeof inv.notes === 'string' ? inv.notes : null,
+                typeof inv.convertedTxId === 'string' ? inv.convertedTxId : null,
+                typeof inv.createdAt === 'number' ? inv.createdAt : now,
+                now,
+              ]
+            );
+          };
+
+          try {
+            await insertInvoice(candidateDocNumber);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message.toLowerCase() : '';
+            if (msg.includes('unique')) {
+              const rnd = new Uint8Array(2);
+              crypto.getRandomValues(rnd);
+              await insertInvoice(`${candidateDocNumber}-${bytesToHex(rnd).toUpperCase()}`);
+            } else {
+              throw err;
+            }
+          }
         }
         acceptedIds.invoicesQuotes.push(id);
       }
@@ -1548,7 +2217,19 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     }
 
     if (method === 'GET' && path === '/api/sync/pull') {
-      const tenantRow = await db.get<TenantRow>('SELECT * FROM tenants WHERE id = ?', [authUser.tenantId]);
+      let tenantRow = await db.get<TenantRow>(
+        `SELECT ${TENANT_SELECT_COLS} FROM tenants WHERE id = ?`,
+        [authUser.tenantId]
+      );
+      if (tenantRow && !tenantRow.logo_key) {
+        const migrated = await migrateLegacyLogosToR2(db, env, tenantRow.id);
+        if (migrated > 0) {
+          tenantRow =
+            (await db.get<TenantRow>(`SELECT ${TENANT_SELECT_COLS} FROM tenants WHERE id = ?`, [
+              tenantRow.id,
+            ])) || tenantRow;
+        }
+      }
       const txRows =
         authUser.role === 'sales_rep'
           ? await db.all<Record<string, unknown>>(
@@ -2152,6 +2833,36 @@ export async function onRequest(context: PagesContext): Promise<Response> {
         [authUser.tenantId]
       );
       return json({ logs: rows });
+    }
+
+    if (method === 'POST' && path === '/api/admin/retention') {
+      if (authUser.role !== 'admin') {
+        return json({ error: 'Admin permission required' }, 403);
+      }
+      let body: Record<string, unknown> = {};
+      try {
+        body = (await request.json()) as Record<string, unknown>;
+      } catch {
+        // Optional body
+      }
+      const notificationDays =
+        typeof body.notificationDays === 'number' ? body.notificationDays : undefined;
+      const auditDays = typeof body.auditDays === 'number' ? body.auditDays : undefined;
+      const report = await runRetentionMaintenance(env, {
+        tenantId: authUser.tenantId,
+        notificationDays,
+        auditDays,
+      });
+      await writeAuditLog({
+        tenantId: authUser.tenantId,
+        actorUserId: authUser.userId,
+        actorName: authUser.displayName,
+        action: 'RETENTION_RUN',
+        targetType: 'tenant',
+        targetId: authUser.tenantId,
+        details: `Pruned ${report.deletedNotifications} notifications (>${report.notificationRetentionDays}d) & ${report.deletedAuditLogs} audit logs (>${report.auditLogRetentionDays}d), archived ${report.archiveKeys.length} batch(es)`,
+      });
+      return json(report);
     }
 
     return json({ error: 'API route not found' }, 404);

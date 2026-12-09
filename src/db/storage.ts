@@ -124,6 +124,100 @@ function loadGlobalSettings(): void {
   }
 }
 
+const LOGO_CACHE_PREFIX = 'pocket_ledger_logo_cache_';
+const prefetchInFlight = new Set<string>();
+
+function logoCacheKey(tenantId: string): string {
+  return `${LOGO_CACHE_PREFIX}${tenantId}`;
+}
+
+export function getCachedLogoDataUrl(tenantId?: string | null): string | null {
+  if (!tenantId || typeof localStorage === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(logoCacheKey(tenantId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { key?: string; dataUrl?: string };
+    return typeof parsed?.dataUrl === 'string' && parsed.dataUrl.startsWith('data:image/')
+      ? parsed.dataUrl
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function cacheLogoDataUrlLocally(tenantId: string, logoKey: string, dataUrl: string): void {
+  if (!tenantId || !logoKey || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(logoCacheKey(tenantId), JSON.stringify({ key: logoKey, dataUrl }));
+    if (activeSession?.tenant?.id === tenantId) {
+      settingsCache = { ...settingsCache, logoDataUrl: dataUrl };
+      localStorage.setItem(GLOBAL_SETTINGS_KEY, JSON.stringify(settingsCache));
+    }
+  } catch {
+    // ignore quota errors
+  }
+}
+
+export function clearCachedLogo(tenantId?: string | null): void {
+  if (!tenantId || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.removeItem(logoCacheKey(tenantId));
+  } catch {
+    // ignore
+  }
+}
+
+export async function prefetchTenantLogoForOfflinePdf(tenant?: Tenant | null): Promise<void> {
+  if (!tenant?.id || typeof window === 'undefined') return;
+  if (!tenant.logoKey || !tenant.logoUrl) {
+    if (!tenant.logoDataUrl) {
+      clearCachedLogo(tenant.id);
+    }
+    return;
+  }
+
+  try {
+    const raw = localStorage.getItem(logoCacheKey(tenant.id));
+    if (raw) {
+      const parsed = JSON.parse(raw) as { key?: string; dataUrl?: string };
+      if (parsed?.key === tenant.logoKey && parsed?.dataUrl) {
+        return;
+      }
+    }
+  } catch {
+    // proceed with fetch
+  }
+
+  const inflightKey = `${tenant.id}:${tenant.logoKey}`;
+  if (prefetchInFlight.has(inflightKey)) return;
+  prefetchInFlight.add(inflightKey);
+
+  try {
+    const res = await fetch(tenant.logoUrl, { credentials: 'same-origin' });
+    if (!res.ok) return;
+    const blob = await res.blob();
+    const dataUrl = await new Promise<string | null>((resolve) => {
+      const reader = new FileReader();
+      reader.onerror = () => resolve(null);
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+      reader.readAsDataURL(blob);
+    });
+    if (dataUrl && dataUrl.startsWith('data:image/')) {
+      cacheLogoDataUrlLocally(tenant.id, tenant.logoKey, dataUrl);
+      notifySubscribers(false);
+    }
+  } catch {
+    // offline or transient failure; will retry on next pull/boot
+  } finally {
+    prefetchInFlight.delete(inflightKey);
+  }
+}
+
+function resolveTenantCachedLogo(tenant: Tenant): string | null {
+  if (tenant.logoKey) return getCachedLogoDataUrl(tenant.id);
+  return tenant.logoDataUrl || null;
+}
+
 function loadTenantDataIntoCache(tenant: Tenant, user?: StaffUser | null): void {
   const tid = tenant.id;
   loadedTenantId = tid;
@@ -174,9 +268,12 @@ function loadTenantDataIntoCache(tenant: Tenant, user?: StaffUser | null): void 
       city: tenant.city,
       phoneNumber: tenant.phoneWhatsapp,
       email: tenant.email || '',
-      logoDataUrl: tenant.logoDataUrl || null,
+      logoDataUrl: resolveTenantCachedLogo(tenant),
     };
     localStorage.setItem(GLOBAL_SETTINGS_KEY, JSON.stringify(settingsCache));
+    if (tenant.logoKey && tenant.logoUrl) {
+      void prefetchTenantLogoForOfflinePdf(tenant);
+    }
   } catch (err) {
     console.error('Failed loading tenant caches:', err);
   }
@@ -341,9 +438,14 @@ export async function setActiveSession(
       city: tenant.city,
       phoneNumber: tenant.phoneWhatsapp,
       email: tenant.email || '',
-      logoDataUrl: tenant.logoDataUrl || null,
+      logoDataUrl: resolveTenantCachedLogo(tenant),
     };
     localStorage.setItem(GLOBAL_SETTINGS_KEY, JSON.stringify(settingsCache));
+    if (tenant.logoKey && tenant.logoUrl) {
+      void prefetchTenantLogoForOfflinePdf(tenant);
+    } else if (!tenant.logoKey && !tenant.logoDataUrl) {
+      clearCachedLogo(tenant.id);
+    }
   }
 
   notifySubscribers(false);
@@ -361,9 +463,14 @@ export function updateActiveTenantLocal(tenant: Tenant): void {
     city: tenant.city,
     phoneNumber: tenant.phoneWhatsapp,
     email: tenant.email || '',
-    logoDataUrl: tenant.logoDataUrl || null,
+    logoDataUrl: resolveTenantCachedLogo(tenant),
   };
   localStorage.setItem(GLOBAL_SETTINGS_KEY, JSON.stringify(settingsCache));
+  if (tenant.logoKey && tenant.logoUrl) {
+    void prefetchTenantLogoForOfflinePdf(tenant);
+  } else if (!tenant.logoKey && !tenant.logoDataUrl) {
+    clearCachedLogo(tenant.id);
+  }
   if (vendorCache) {
     vendorCache = {
       ...vendorCache,
@@ -402,6 +509,7 @@ export function wipeTenantLocalData(tenantId: string): void {
       }
     }
     keysToRemove.forEach((k) => localStorage.removeItem(k));
+    clearCachedLogo(tenantId);
 
     // Remove saved offline PIN credentials belonging to this deleted tenant
     const rawOffline = localStorage.getItem(OFFLINE_CREDS_KEY);
@@ -988,12 +1096,28 @@ export function saveInvoiceQuote(
   const tenant = activeSession?.tenant;
   const id = doc.id || `doc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const prefix = doc.docType === 'quotation' ? 'QUO' : 'INV';
-  const count = invoicesQuotesCache.filter((d) => d.docType === doc.docType).length + 1;
-  const docNumber =
-    doc.docNumber || `${prefix}-${String(count).padStart(4, '0')}`;
 
   const existingIdx = invoicesQuotesCache.findIndex((d) => d.id === id);
   const existing = existingIdx >= 0 ? invoicesQuotesCache[existingIdx] : null;
+
+  let docNumber = doc.docNumber || existing?.docNumber;
+  if (!docNumber) {
+    const usedNumbers = new Set(invoicesQuotesCache.map((d) => d.docNumber));
+    let maxSeq = 0;
+    for (const d of invoicesQuotesCache) {
+      const m = d.docNumber?.match(new RegExp(`^${prefix}-(\\d+)$`));
+      if (m) {
+        const n = Number(m[1]);
+        if (n > maxSeq) maxSeq = n;
+      }
+    }
+    let nextSeq = maxSeq + 1;
+    docNumber = `${prefix}-${String(nextSeq).padStart(4, '0')}`;
+    while (usedNumbers.has(docNumber)) {
+      nextSeq++;
+      docNumber = `${prefix}-${String(nextSeq).padStart(4, '0')}`;
+    }
+  }
 
   const saved: InvoiceQuote = {
     ...doc,
@@ -1357,9 +1481,14 @@ export function hydrateFromSyncPull(payload: {
       city: payload.tenant.city,
       phoneNumber: payload.tenant.phoneWhatsapp,
       email: payload.tenant.email || '',
-      logoDataUrl: payload.tenant.logoDataUrl || null,
+      logoDataUrl: resolveTenantCachedLogo(payload.tenant),
     };
     localStorage.setItem(GLOBAL_SETTINGS_KEY, JSON.stringify(settingsCache));
+    if (payload.tenant.logoKey && payload.tenant.logoUrl) {
+      void prefetchTenantLogoForOfflinePdf(payload.tenant);
+    } else if (!payload.tenant.logoKey && !payload.tenant.logoDataUrl) {
+      clearCachedLogo(payload.tenant.id);
+    }
   }
 
   // Merge keeping any unsynced local pending mutations that haven't pushed yet

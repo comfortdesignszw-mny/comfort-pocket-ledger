@@ -177,6 +177,36 @@ export async function dbRun(
   return { changes: info.changes };
 }
 
+async function ensureUniqueInvoiceIndex(): Promise<void> {
+  try {
+    await dbRun(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_invoices_tenant_doc_number ON invoices_quotes(tenant_id, doc_number)'
+    );
+  } catch {
+    // Pre-existing duplicate doc_number rows exist in same tenant; deduplicate safely without losing records
+    const rows = await dbAll<{ id: string; tenant_id: string; doc_number: string }>(
+      'SELECT id, tenant_id, doc_number FROM invoices_quotes ORDER BY created_at ASC, id ASC'
+    );
+    const seen = new Set<string>();
+    let bump = 1;
+    for (const r of rows) {
+      let key = `${r.tenant_id}::${r.doc_number}`;
+      if (seen.has(key)) {
+        let candidate = `${r.doc_number}-DUP-${bump++}`;
+        while (seen.has(`${r.tenant_id}::${candidate}`)) {
+          candidate = `${r.doc_number}-DUP-${bump++}`;
+        }
+        await dbRun('UPDATE invoices_quotes SET doc_number = ? WHERE id = ?', [candidate, r.id]);
+        key = `${r.tenant_id}::${candidate}`;
+      }
+      seen.add(key);
+    }
+    await dbRun(
+      'CREATE UNIQUE INDEX IF NOT EXISTS idx_invoices_tenant_doc_number ON invoices_quotes(tenant_id, doc_number)'
+    );
+  }
+}
+
 export async function initD1Schema(): Promise<void> {
   if (schemaInitialized) return;
 
@@ -184,7 +214,6 @@ export async function initD1Schema(): Promise<void> {
   const schemaSql = fs.readFileSync(schemaPath, 'utf-8');
 
   if (isCloudflareD1Configured) {
-    // Strip '--' comment lines cleanly before splitting SQL statements by ';'
     const cleanedSql = schemaSql
       .split(/\r?\n/)
       .filter((line) => !line.trim().startsWith('--'))
@@ -196,18 +225,24 @@ export async function initD1Schema(): Promise<void> {
       .filter((s) => s.length > 0 && !s.toUpperCase().startsWith('PRAGMA'));
 
     for (const stmt of statements) {
-      await d1Fetch(stmt);
+      try {
+        await d1Fetch(stmt);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message.toLowerCase() : '';
+        if (!msg.includes('unique')) {
+          throw err;
+        }
+      }
     }
 
-    // Safely migrate pre-existing tables
     try {
       const cols = await d1Fetch<{ name: string }>('PRAGMA table_info(tenants)');
       const names = new Set(cols.results.map((c) => c.name));
       if (!names.has('email')) {
         await d1Fetch("ALTER TABLE tenants ADD COLUMN email TEXT NOT NULL DEFAULT ''");
       }
-      if (!names.has('logo_data_url')) {
-        await d1Fetch('ALTER TABLE tenants ADD COLUMN logo_data_url TEXT');
+      if (!names.has('logo_key')) {
+        await d1Fetch('ALTER TABLE tenants ADD COLUMN logo_key TEXT');
       }
       const debCols = await d1Fetch<{ name: string }>('PRAGMA table_info(debtors)');
       const debNames = new Set(debCols.results.map((c) => c.name));
@@ -222,19 +257,36 @@ export async function initD1Schema(): Promise<void> {
       if (!invNames.has('reminder_sent_at')) {
         await d1Fetch('ALTER TABLE invoices_quotes ADD COLUMN reminder_sent_at INTEGER');
       }
+      await d1Fetch('CREATE INDEX IF NOT EXISTS idx_audit_created_at ON audit_logs(created_at)');
+      await d1Fetch('CREATE INDEX IF NOT EXISTS idx_notif_created_at ON workspace_notifications(created_at)');
     } catch {
       // ignore if already present
     }
+    await ensureUniqueInvoiceIndex();
   } else {
     const db = getLocalDb();
-    db.exec(schemaSql);
+    // Run DDL statements safely so pre-existing duplicate invoice rows get deduplicated before unique index creation
+    const cleanedSql = schemaSql
+      .split(/\r?\n/)
+      .filter((line) => !line.trim().startsWith('--'))
+      .join('\n');
+    const statements = cleanedSql
+      .split(';')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0 && !s.toUpperCase().startsWith('PRAGMA'));
+
+    for (const stmt of statements) {
+      if (stmt.toLowerCase().includes('idx_invoices_tenant_doc_number')) continue;
+      db.exec(stmt);
+    }
+
     const cols = db.prepare('PRAGMA table_info(tenants)').all() as Array<{ name: string }>;
     const names = new Set(cols.map((c) => c.name));
     if (!names.has('email')) {
       db.exec("ALTER TABLE tenants ADD COLUMN email TEXT NOT NULL DEFAULT ''");
     }
-    if (!names.has('logo_data_url')) {
-      db.exec('ALTER TABLE tenants ADD COLUMN logo_data_url TEXT');
+    if (!names.has('logo_key')) {
+      db.exec('ALTER TABLE tenants ADD COLUMN logo_key TEXT');
     }
     const debCols = db.prepare('PRAGMA table_info(debtors)').all() as Array<{ name: string }>;
     const debNames = new Set(debCols.map((c) => c.name));
@@ -249,6 +301,9 @@ export async function initD1Schema(): Promise<void> {
     if (!invNames.has('reminder_sent_at')) {
       db.exec('ALTER TABLE invoices_quotes ADD COLUMN reminder_sent_at INTEGER');
     }
+    db.exec('CREATE INDEX IF NOT EXISTS idx_audit_created_at ON audit_logs(created_at)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_notif_created_at ON workspace_notifications(created_at)');
+    await ensureUniqueInvoiceIndex();
   }
 
   schemaInitialized = true;
