@@ -363,6 +363,14 @@ export async function apiUpdateTenant(payload: {
   });
 }
 
+export async function apiDeleteTenant(): Promise<{ ok: boolean; deletedTenantId: string }> {
+  const res = await apiFetch<{ ok: boolean; deletedTenantId: string }>('/api/tenant', {
+    method: 'DELETE',
+  });
+  clearAuthToken();
+  return res;
+}
+
 export async function apiListUsers(): Promise<{ users: StaffUser[] }> {
   return apiFetch('/api/users');
 }

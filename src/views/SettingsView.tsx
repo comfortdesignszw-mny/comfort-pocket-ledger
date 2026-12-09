@@ -16,20 +16,16 @@ import {
   Lock,
   Globe,
   Download,
-  FileSpreadsheet,
-  Database,
   Trash2,
   CheckCircle2,
   AlertTriangle,
   ShieldCheck,
-  Smartphone,
   Share,
   WifiOff,
   Sparkles,
   MapPin,
   Phone,
   Building2,
-  Calendar,
   Users,
   UserPlus,
   Copy,
@@ -40,25 +36,18 @@ import {
   ClipboardCheck,
   XCircle,
   History,
-  UserCheck,
-  ArrowUpDown,
   Mail,
   Image as ImageIcon,
   Upload,
-  FileText,
 } from 'lucide-react';
 import type { SupportedLanguage, UserRole } from '../types';
 import {
   getAppSettings,
   updateAppSettings,
   updateVendor,
-  exportDataAsCsv,
-  exportFullJsonBackup,
-  exportDailyTransactionsCsv,
-  exportDailyTransactionsJson,
   clearEntireDatabase,
+  wipeTenantLocalData,
   getAllTransactions,
-  getAllDebtors,
   getActiveUser,
   getActiveTenant,
   setActiveSession,
@@ -72,6 +61,7 @@ import {
 } from '../db/storage';
 import {
   apiUpdateTenant,
+  apiDeleteTenant,
   apiListUsers,
   apiCreateUser,
   apiUpdateUser,
@@ -88,7 +78,6 @@ import {
 } from '../db/api';
 import { syncWithServer, subscribeToSyncState, type SyncState } from '../db/sync';
 import { formatUsd, formatDate, hashPin } from '../utils/formatters';
-import { generateDailyReportPdf, generateFullLedgerPdf } from '../utils/reportGenerator';
 import { processLogoFileToPngDataUrl, resolveCompanyBrand } from '../utils/pdfLetterhead';
 import type { Translations } from '../i18n/translations';
 import { usePwaInstall } from '../hooks/usePwaInstall';
@@ -120,7 +109,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const isAdmin = userRole === 'admin';
   const isSupervisorOrAdmin = userRole === 'admin' || userRole === 'supervisor';
 
-  const { isInstallable, isInstalled, isIOS, promptInstall } = usePwaInstall();
+  const { isInstallable, isInstalled, isIOS, isDesktop, promptInstall } = usePwaInstall();
   const [showIosGuide, setShowIosGuide] = useState(false);
 
   // Sync status & reactive auth state
@@ -204,17 +193,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [confirmDevicePin, setConfirmDevicePin] = useState('');
   const [devicePinError, setDevicePinError] = useState('');
 
-  // Export staff filter & toast
-  const [selectedStaffFilter, setSelectedStaffFilter] = useState<string>('');
   const [backupToast, setBackupToast] = useState<string | null>(null);
 
-  // Inline danger zone confirmation
+  // Inline danger zone confirmation (device cache reset + full workspace deletion)
   const [confirmClearStep, setConfirmClearStep] = useState(false);
+  const [confirmDeleteWorkspaceStep, setConfirmDeleteWorkspaceStep] = useState(false);
+  const [isDeletingWorkspace, setIsDeletingWorkspace] = useState(false);
+  const [deleteWorkspaceError, setDeleteWorkspaceError] = useState('');
 
   const allTransactionsList = getAllTransactions();
   const txMap = new Map(allTransactionsList.map((tx) => [tx.id, tx]));
-  const transactionsCount = allTransactionsList.length;
-  const debtorsCount = getAllDebtors().length;
 
   useEffect(() => {
     if (activeTenant) {
@@ -257,10 +245,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   }, [isSupervisorOrAdmin, hasCloudToken, syncState.isOnline]);
 
   useEffect(() => {
-    if (targetSection === 'backup-export' || targetSection === 'export-card') {
-      const el = document.getElementById('backup-and-export-section');
-      if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    } else if (targetSection === 'approvals') {
+    if (targetSection === 'approvals') {
       const el = document.getElementById('approvals-section');
       if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
     } else if (targetSection === 'staff') {
@@ -634,6 +619,52 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     onLogout?.();
   };
 
+  const handleDeleteCompanyWorkspace = async () => {
+    if (!isAdmin || !activeTenant) return;
+    setDeleteWorkspaceError('');
+
+    if (!navigator.onLine) {
+      setDeleteWorkspaceError(
+        'Connect to the internet first to permanently delete your workspace and staff from the server.'
+      );
+      return;
+    }
+
+    setIsDeletingWorkspace(true);
+    try {
+      if (!getAuthToken()) {
+        const restored = await tryRestoreSession();
+        if (restored.networkError) {
+          setDeleteWorkspaceError(
+            'Unable to reach the server right now. Check your internet connection and try again.'
+          );
+          return;
+        }
+      }
+
+      await apiDeleteTenant();
+      const tenantId = activeTenant.id;
+      setConfirmDeleteWorkspaceStep(false);
+      wipeTenantLocalData(tenantId);
+      onToast?.('Workspace deleted permanently.');
+      onLogout?.();
+    } catch (err) {
+      if (isNetworkOrGatewayError(err)) {
+        setDeleteWorkspaceError(
+          'Connect to the internet first to permanently delete your workspace and staff from the server.'
+        );
+      } else {
+        setDeleteWorkspaceError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to delete workspace right now. Reconnect sync with your Admin PIN above and try again.'
+        );
+      }
+    } finally {
+      setIsDeletingWorkspace(false);
+    }
+  };
+
   const needsCloudReconnect = Boolean(activeUser && syncState.isOnline && !hasCloudToken);
 
   const roleBadgeClass =
@@ -943,6 +974,76 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
             </div>
           </form>
+
+          {/* Reset / Delete Company Workspace Subsection */}
+          <div className="pt-3 mt-2 border-t border-rose-200/80 space-y-2.5" id="delete-workspace-subsection">
+            {!confirmDeleteWorkspaceStep ? (
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 p-3 bg-rose-50/70 border border-rose-200 rounded-2xl">
+                <div>
+                  <h4 className="text-xs font-black text-rose-950 uppercase tracking-tight">
+                    {t.deleteWorkspace}
+                  </h4>
+                  <p className="text-[11px] text-rose-800">
+                    Permanently erase this business, all staff accounts, and all records
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  id="delete-workspace-trigger-btn"
+                  onClick={() => {
+                    setConfirmDeleteWorkspaceStep(true);
+                    setDeleteWorkspaceError('');
+                  }}
+                  className="py-2 px-3.5 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 shrink-0 shadow-xs"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{t.deleteWorkspace}</span>
+                </button>
+              </div>
+            ) : (
+              <div
+                className="p-4 bg-rose-50 border-2 border-rose-500 rounded-2xl space-y-3"
+                id="delete-workspace-confirm-box"
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+                  <p className="text-xs font-bold text-rose-800 leading-relaxed">
+                    Are you sure you need to delete this workspace or business with all its staff, users, transactions and assets? This action is irreversible.
+                  </p>
+                </div>
+
+                {deleteWorkspaceError && (
+                  <div className="p-2.5 bg-white border border-rose-300 rounded-xl text-[11px] font-bold text-rose-700">
+                    {deleteWorkspaceError}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    id="confirm-delete-workspace-btn"
+                    disabled={isDeletingWorkspace}
+                    onClick={handleDeleteCompanyWorkspace}
+                    className="flex-1 py-2.5 px-4 bg-rose-700 hover:bg-rose-800 text-white font-black text-xs rounded-xl transition-colors disabled:opacity-60"
+                  >
+                    {isDeletingWorkspace ? 'Deleting Workspace...' : 'Confirm-Delete'}
+                  </button>
+                  <button
+                    type="button"
+                    id="cancel-delete-workspace-btn"
+                    disabled={isDeletingWorkspace}
+                    onClick={() => {
+                      setConfirmDeleteWorkspaceStep(false);
+                      setDeleteWorkspaceError('');
+                    }}
+                    className="flex-1 py-2.5 px-4 bg-white hover:bg-slate-100 border border-slate-300 text-slate-800 font-bold text-xs rounded-xl transition-colors disabled:opacity-60"
+                  >
+                    Cancel-Go back
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -1424,159 +1525,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         </form>
       </div>
 
-      {/* Role-Scoped Reports, Backup & Export */}
-      <div
-        className={`bg-white p-4 rounded-3xl border shadow-2xs space-y-4 transition-all ${
-          targetSection === 'backup-export'
-            ? 'border-indigo-500 ring-2 ring-indigo-500/30'
-            : 'border-slate-200'
-        }`}
-        id="backup-and-export-section"
-      >
-        <div className="flex items-center gap-2">
-          <Download className="w-5 h-5 text-slate-700" />
-          <div>
-            <h3 className="font-bold text-sm text-slate-900">
-              {userRole === 'sales_rep' ? t.downloadMyReport : t.compileStaffReports}
-            </h3>
-            <p className="text-xs text-slate-500">
-              {userRole === 'sales_rep'
-                ? 'Export your personal daily sales totals as CSV or JSON'
-                : 'Compile all staff daily reports (combined or per-staff) & full backups'}
-            </p>
-          </div>
-        </div>
-
-        {/* Staff filter for Supervisor & Admin */}
-        {isSupervisorOrAdmin && staffUsers.length > 0 && (
-          <div>
-            <label className="text-[11px] font-bold text-slate-600 block mb-1">
-              Filter Daily Report by Staff Member
-            </label>
-            <select
-              value={selectedStaffFilter}
-              onChange={(e) => setSelectedStaffFilter(e.target.value)}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-800"
-            >
-              <option value="">All Staff Combined (+ Per-Staff Breakdown)</option>
-              {staffUsers.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.displayName} (@{u.username} • {u.role.replace('_', ' ')})
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-
-        {/* Section 1: Daily Sales Logs */}
-        <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-3 space-y-2">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-950">
-              <Calendar className="w-4 h-4 text-emerald-700" />
-              <span>{t.dailySalesLogs}</span>
-            </div>
-            <span className="text-[10px] font-bold px-2 py-0.5 bg-emerald-100 text-emerald-800 rounded-full">
-              {userRole === 'sales_rep' ? 'My Sales Only' : selectedStaffFilter ? 'Filtered Staff' : 'All Staff'}
-            </span>
-          </div>
-          <p className="text-[11px] text-emerald-800">{t.endOfDayPrompt}</p>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
-            <button
-              type="button"
-              id="export-daily-pdf-btn"
-              onClick={() => {
-                generateDailyReportPdf(undefined, selectedStaffFilter || undefined);
-                notify("Today's Daily Sales Report downloaded as PDF!");
-              }}
-              className="py-2.5 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-xs"
-            >
-              <FileText className="w-4 h-4" />
-              <span>{t.downloadPdf}</span>
-            </button>
-
-            <button
-              type="button"
-              id="export-daily-csv-btn"
-              onClick={() => {
-                exportDailyTransactionsCsv(undefined, selectedStaffFilter || undefined);
-                notify("Today's Daily Sales Log downloaded as CSV!");
-              }}
-              className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-xs"
-            >
-              <FileSpreadsheet className="w-4 h-4" />
-              <span>{t.downloadTodaysCsv}</span>
-            </button>
-
-            <button
-              type="button"
-              id="export-daily-json-btn"
-              onClick={() => {
-                exportDailyTransactionsJson(undefined, selectedStaffFilter || undefined);
-                notify("Today's Daily Sales Log downloaded as JSON!");
-              }}
-              className="py-2.5 px-3 bg-white hover:bg-emerald-100 border border-emerald-300 text-emerald-900 rounded-xl text-xs font-bold flex items-center justify-center gap-2"
-            >
-              <Database className="w-4 h-4 text-emerald-700" />
-              <span>{t.downloadTodaysJson}</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Section 2: Full Backup (Supervisor & Admin Only) */}
-        {isSupervisorOrAdmin && (
-          <div className="space-y-2 pt-1">
-            <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-              <Database className="w-3.5 h-3.5 text-slate-600" />
-              <span>
-                {t.fullDatabaseBackup} ({transactionsCount} records, {debtorsCount} debtors)
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <button
-                type="button"
-                id="export-full-pdf-btn"
-                onClick={() => {
-                  generateFullLedgerPdf();
-                  notify('Full Ledger Archive downloaded as PDF!');
-                }}
-                className="py-2.5 px-3 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-900 rounded-xl text-xs font-bold flex items-center justify-center gap-2"
-              >
-                <FileText className="w-4 h-4 text-indigo-700" />
-                <span>Full Archive (PDF)</span>
-              </button>
-
-              <button
-                type="button"
-                id="export-csv-btn"
-                onClick={() => {
-                  exportDataAsCsv();
-                  notify(t.backupSuccess);
-                }}
-                className="py-2.5 px-3 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-800 rounded-xl text-xs font-bold flex items-center justify-center gap-2"
-              >
-                <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
-                <span>{t.exportCsv}</span>
-              </button>
-
-              <button
-                type="button"
-                id="export-json-btn"
-                onClick={() => {
-                  exportFullJsonBackup();
-                  notify(t.backupSuccess);
-                }}
-                className="py-2.5 px-3 bg-slate-50 hover:bg-slate-100 border border-slate-200 text-slate-800 rounded-xl text-xs font-bold flex items-center justify-center gap-2"
-              >
-                <Database className="w-4 h-4 text-blue-700" />
-                <span>{t.exportJson}</span>
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
       {/* Language Selector (All Roles) */}
       <div className="bg-white p-4 rounded-3xl border border-slate-200 shadow-2xs space-y-3" id="language-card">
         <div className="flex items-center gap-2">
@@ -1678,7 +1626,11 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             />
             <div>
               <h3 className="font-black text-sm text-white">Install PocketLedger App (PWA)</h3>
-              <p className="text-[11px] text-indigo-200">Offline-first native phone experience</p>
+              <p className="text-[11px] text-indigo-200">
+                {isDesktop
+                  ? 'Standalone desktop window with instant offline access'
+                  : 'Offline-first native phone experience'}
+              </p>
             </div>
           </div>
 
@@ -1702,7 +1654,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="p-1.5 rounded-xl bg-indigo-800/40">
             <Sparkles className="w-3.5 h-3.5 mx-auto mb-1 text-amber-400" />
             <span className="font-bold text-slate-100 block">1-Tap Launch</span>
-            <span className="text-indigo-300 text-[9px]">Home screen</span>
+            <span className="text-indigo-300 text-[9px]">
+              {isDesktop ? 'Desktop & Dock' : 'Home screen'}
+            </span>
           </div>
           <div className="p-1.5 rounded-xl bg-indigo-800/40">
             <ShieldCheck className="w-3.5 h-3.5 mx-auto mb-1 text-blue-400" />
@@ -1725,7 +1679,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             className="w-full py-3 px-4 bg-emerald-500 hover:bg-emerald-600 text-white rounded-2xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-sm border-b-2 border-emerald-700"
           >
             <Download className="w-4 h-4 stroke-[2.5]" />
-            <span>{isInstallable ? 'Install Native App Now' : isIOS ? 'How to Install on iPhone' : 'Install on Device'}</span>
+            <span>
+              {isInstallable
+                ? isDesktop
+                  ? 'Install Desktop App Now'
+                  : 'Install Native App Now'
+                : isIOS
+                ? 'How to Install on iPhone'
+                : 'Install on Device'}
+            </span>
           </button>
         )}
       </div>

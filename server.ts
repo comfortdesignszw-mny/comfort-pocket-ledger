@@ -592,6 +592,47 @@ async function startServer() {
     }
   );
 
+  // Permanent Admin-Only Company Workspace Deletion (deletes all tenant data & staff)
+  app.delete(
+    '/api/tenant',
+    requireAuth,
+    requirePinUpdated,
+    requireRole('admin'),
+    async (req: AuthenticatedRequest, res) => {
+      try {
+        const authUser = req.authUser!;
+        const tenantId = authUser.tenantId;
+
+        const existingTenant = await dbGet<{ id: string }>('SELECT id FROM tenants WHERE id = ?', [
+          tenantId,
+        ]);
+        if (!existingTenant) {
+          res.status(404).json({ error: 'Workspace not found' });
+          return;
+        }
+
+        // Child-to-parent scoped deletion across all tenant tables
+        await dbRun('DELETE FROM notification_reads WHERE tenant_id = ?', [tenantId]);
+        await dbRun('DELETE FROM workspace_notifications WHERE tenant_id = ?', [tenantId]);
+        await dbRun('DELETE FROM audit_logs WHERE tenant_id = ?', [tenantId]);
+        await dbRun('DELETE FROM invoices_quotes WHERE tenant_id = ?', [tenantId]);
+        await dbRun('DELETE FROM debtor_payments WHERE tenant_id = ?', [tenantId]);
+        await dbRun('DELETE FROM transaction_edit_requests WHERE tenant_id = ?', [tenantId]);
+        await dbRun('DELETE FROM transactions WHERE tenant_id = ?', [tenantId]);
+        await dbRun('DELETE FROM debtors WHERE tenant_id = ?', [tenantId]);
+        await dbRun('DELETE FROM stock_items WHERE tenant_id = ?', [tenantId]);
+        await dbRun('DELETE FROM users WHERE tenant_id = ?', [tenantId]);
+        await dbRun('DELETE FROM tenants WHERE id = ?', [tenantId]);
+
+        res.setHeader('Set-Cookie', buildSessionCookieHeader(null, isRequestHttps(req)));
+        res.json({ ok: true, deletedTenantId: tenantId });
+      } catch (err) {
+        console.error('Delete tenant error:', err);
+        res.status(500).json({ error: 'Failed to delete workspace and associated records' });
+      }
+    }
+  );
+
   // -------------------------------------------------------------
   // STAFF & USER MANAGEMENT (RBAC)
   // -------------------------------------------------------------
@@ -790,7 +831,7 @@ async function startServer() {
       };
       const rejectedReasons: Array<{ entity: string; id: string; reason: string }> = [];
 
-      // 1. Debtors
+      // 1. Customers / Debtors
       for (const d of body.debtors || []) {
         const id = String(d.id || '');
         if (!id || typeof d.name !== 'string' || !d.name.trim()) continue;
@@ -802,17 +843,24 @@ async function startServer() {
 
         const deletedAt =
           authUser.role === 'admin' && typeof d.deletedAt === 'number' ? d.deletedAt : null;
+        const expectedRepaymentDate =
+          typeof d.expectedRepaymentDate === 'number' && Number.isFinite(d.expectedRepaymentDate)
+            ? d.expectedRepaymentDate
+            : null;
+        const notes = typeof d.notes === 'string' && d.notes.trim() ? d.notes.trim() : null;
 
         if (!existing) {
           await dbRun(
-            `INSERT INTO debtors (id, tenant_id, created_by_user_id, name, phone_number, created_at, updated_at, deleted_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO debtors (id, tenant_id, created_by_user_id, name, phone_number, expected_repayment_date, notes, created_at, updated_at, deleted_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               id,
               authUser.tenantId,
               authUser.userId,
               d.name.trim(),
               typeof d.phoneNumber === 'string' ? d.phoneNumber : null,
+              expectedRepaymentDate,
+              notes,
               typeof d.createdAt === 'number' ? d.createdAt : now,
               now,
               deletedAt,
@@ -820,11 +868,14 @@ async function startServer() {
           );
         } else {
           await dbRun(
-            `UPDATE debtors SET name = ?, phone_number = ?, updated_at = ?, deleted_at = COALESCE(?, deleted_at)
+            `UPDATE debtors
+             SET name = ?, phone_number = ?, expected_repayment_date = ?, notes = ?, updated_at = ?, deleted_at = COALESCE(?, deleted_at)
              WHERE id = ? AND tenant_id = ?`,
             [
               d.name.trim(),
               typeof d.phoneNumber === 'string' ? d.phoneNumber : null,
+              expectedRepaymentDate,
+              notes,
               now,
               deletedAt,
               id,
@@ -1385,6 +1436,8 @@ async function startServer() {
           createdByUserId: d.created_by_user_id,
           name: d.name,
           phoneNumber: d.phone_number,
+          expectedRepaymentDate: d.expected_repayment_date ?? null,
+          notes: d.notes ?? null,
           createdAt: d.created_at,
           updatedAt: d.updated_at,
           syncStatus: 'synced',

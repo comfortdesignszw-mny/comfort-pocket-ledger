@@ -15,7 +15,7 @@ interface PwaInstallBannerProps {
 }
 
 export const PwaInstallBanner: React.FC<PwaInstallBannerProps> = ({ onInstalled }) => {
-  const { isInstallable, isInstalled, isIOS, promptInstall } = usePwaInstall();
+  const { isInstallable, isInstalled, isIOS, isDesktop, promptInstall } = usePwaInstall();
   const [isDismissed, setIsDismissed] = useState(false);
   const [showIosGuide, setShowIosGuide] = useState(false);
 
@@ -65,14 +65,16 @@ export const PwaInstallBanner: React.FC<PwaInstallBannerProps> = ({ onInstalled 
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <span className="text-xs font-black tracking-tight text-white truncate">
-                Install PocketLedger
+                {isDesktop ? 'Install Desktop App (PocketLedger)' : 'Install PocketLedger App'}
               </span>
               <span className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[9px] px-1.5 py-0.2 rounded-full font-bold">
                 Offline Native
               </span>
             </div>
             <p className="text-[10px] text-indigo-200 truncate">
-              Instant 1-tap launch & automatic cloud sync
+              {isDesktop
+                ? 'Launch in standalone desktop window with automatic cloud sync'
+                : 'Instant 1-tap launch & automatic cloud sync'}
             </p>
           </div>
         </div>

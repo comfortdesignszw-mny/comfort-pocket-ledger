@@ -94,6 +94,8 @@ CREATE TABLE IF NOT EXISTS debtors (
   created_by_user_id TEXT,
   name TEXT NOT NULL,
   phone_number TEXT,
+  expected_repayment_date INTEGER,
+  notes TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   deleted_at INTEGER,

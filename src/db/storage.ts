@@ -37,6 +37,7 @@ import {
   WorkspaceNotification,
 } from '../types';
 import { hashPin } from '../utils/formatters';
+import { resolveCompanyBrand } from '../utils/pdfLetterhead';
 
 const SESSION_KEY = 'pocket_ledger_active_session_v2';
 const OFFLINE_CREDS_KEY = 'pocket_ledger_offline_creds_v2';
@@ -387,6 +388,40 @@ export function clearActiveSession(): void {
   notifySubscribers(false);
 }
 
+export function wipeTenantLocalData(tenantId: string): void {
+  initDatabase();
+  try {
+    const keysToRemove: string[] = [];
+    const prefix = `pocket_ledger_t_${tenantId}_`;
+    const notifPrefix = `pocket_ledger_alerted_notifs_${tenantId}_`;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && (k.startsWith(prefix) || k.startsWith(notifPrefix))) {
+        keysToRemove.push(k);
+      }
+    }
+    keysToRemove.forEach((k) => localStorage.removeItem(k));
+
+    // Remove saved offline PIN credentials belonging to this deleted tenant
+    const rawOffline = localStorage.getItem(OFFLINE_CREDS_KEY);
+    if (rawOffline) {
+      const parsed: OfflineSessionRecord[] = JSON.parse(rawOffline);
+      const remaining = parsed.filter((rec) => rec.tenant?.id !== tenantId);
+      localStorage.setItem(OFFLINE_CREDS_KEY, JSON.stringify(remaining));
+    }
+
+    localStorage.removeItem(SESSION_KEY);
+    localStorage.removeItem(LAST_WORKSPACE_HINT_KEY);
+    localStorage.removeItem(GLOBAL_SETTINGS_KEY);
+  } catch (e) {
+    console.error('Failed to wipe tenant local data:', e);
+  }
+
+  activeSession = null;
+  clearCachesOnly();
+  notifySubscribers(false);
+}
+
 // -------------------------------------------------------------
 // PERSISTENCE HELPERS (STRICTLY SCOPED TO TENANT ID)
 // -------------------------------------------------------------
@@ -634,7 +669,12 @@ export function getDebtorById(id: string): DebtorWithBalance | undefined {
   return getAllDebtors().find((d) => d.id === id);
 }
 
-export function createDebtor(name: string, phoneNumber?: string | null): Debtor {
+export function createDebtor(
+  name: string,
+  phoneNumber?: string | null,
+  expectedRepaymentDate?: number | null,
+  notes?: string | null
+): Debtor {
   initDatabase();
   const newDebtor: Debtor = {
     id: `debtor_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -642,6 +682,8 @@ export function createDebtor(name: string, phoneNumber?: string | null): Debtor 
     createdByUserId: activeSession?.user?.id,
     name: name.trim(),
     phoneNumber: phoneNumber?.trim() || null,
+    expectedRepaymentDate: expectedRepaymentDate ?? null,
+    notes: notes?.trim() || null,
     createdAt: Date.now(),
     updatedAt: Date.now(),
     syncStatus: 'pending',
@@ -653,12 +695,24 @@ export function createDebtor(name: string, phoneNumber?: string | null): Debtor 
   return newDebtor;
 }
 
-export function updateDebtor(id: string, name: string, phoneNumber?: string | null): boolean {
+export function updateDebtor(
+  id: string,
+  name: string,
+  phoneNumber?: string | null,
+  expectedRepaymentDate?: number | null,
+  notes?: string | null
+): boolean {
   initDatabase();
   const debtor = debtorsCache.find((d) => d.id === id);
   if (debtor) {
     debtor.name = name.trim();
     debtor.phoneNumber = phoneNumber?.trim() || null;
+    if (expectedRepaymentDate !== undefined) {
+      debtor.expectedRepaymentDate = expectedRepaymentDate;
+    }
+    if (notes !== undefined) {
+      debtor.notes = notes?.trim() || null;
+    }
     debtor.updatedAt = Date.now();
     debtor.syncStatus = 'pending';
     persistDebtors();
@@ -1437,19 +1491,18 @@ export function exportDataAsCsv(): void {
   const debtorMap = new Map(debtors.map((d) => [d.id, d.name]));
   const activeUser = activeSession?.user;
   const tenant = activeSession?.tenant;
+  const brand = resolveCompanyBrand(tenant, settingsCache);
 
-  let csvContent = `${(tenant?.businessName || settingsCache.businessName || 'COMFORT POCKET LEDGER').toUpperCase()} - FULL LEDGER EXPORT\n`;
-  if (tenant) {
-    csvContent += `Business:,"${tenant.businessName} (${tenant.workspaceCode})"\n`;
-    if (tenant.phoneWhatsapp) csvContent += `Phone / WhatsApp:,"${tenant.phoneWhatsapp}"\n`;
-    if (tenant.email) csvContent += `Email:,"${tenant.email}"\n`;
-    if (tenant.address || tenant.city) csvContent += `Address:,"${[tenant.address, tenant.city].filter(Boolean).join(', ')}"\n`;
-  }
+  let csvContent = `${brand.businessName.toUpperCase()} - FULL LEDGER EXPORT\n`;
+  csvContent += `Business:,"${brand.businessName}${brand.workspaceCode ? ` (${brand.workspaceCode})` : ''}"\n`;
+  if (brand.phone) csvContent += `Phone / WhatsApp:,"${brand.phone}"\n`;
+  if (brand.email) csvContent += `Email:,"${brand.email}"\n`;
+  if (brand.address || brand.city) csvContent += `Address:,"${[brand.address, brand.city].filter(Boolean).join(', ')}"\n`;
   if (activeUser) {
     csvContent += `Exported By:,"${activeUser.displayName} (${activeUser.role.toUpperCase()})"\n\n`;
   }
 
-  csvContent += 'Date,Time,Staff Member,Type,Status,Amount (USD),Category/Payment Method,Customer (Debtor),Description,Notes\n';
+  csvContent += 'Date,Time,Staff Member,Type,Status,Amount (USD),Category/Payment Method,Customer,Description,Notes\n';
 
   transactions.forEach((tx) => {
     const d = new Date(tx.createdAt);
@@ -1469,10 +1522,13 @@ export function exportDataAsCsv(): void {
   });
 
   if (!activeUser || activeUser.role !== 'sales_rep') {
-    csvContent += '\n\n--- OUTSTANDING CREDIT / DEBTORS ---\n';
-    csvContent += 'Customer Name,Phone Number,Total Credit Taken (USD),Total Repaid (USD),Current Balance Owed (USD)\n';
+    csvContent += '\n\n--- CUSTOMERS & CREDIT LEDGER ---\n';
+    csvContent += 'Customer Name,Phone Number,Expected Repayment Date,Total Credit Taken (USD),Total Repaid (USD),Current Balance Owed (USD)\n';
     debtors.forEach((d) => {
-      csvContent += `"${d.name}","${d.phoneNumber || ''}","${(d.totalCreditCents / 100).toFixed(
+      const dueStr = d.expectedRepaymentDate
+        ? new Date(d.expectedRepaymentDate).toISOString().split('T')[0]
+        : '';
+      csvContent += `"${d.name}","${d.phoneNumber || ''}","${dueStr}","${(d.totalCreditCents / 100).toFixed(
         2
       )}","${(d.totalPaidCents / 100).toFixed(2)}","${(d.balanceCents / 100).toFixed(2)}"\n`;
     });
@@ -1530,19 +1586,20 @@ export function exportDailyTransactionsCsv(targetTimestamp?: number, filterUserI
     { name: string; collectedCents: number; creditCents: number; txCount: number }
   >();
 
-  const companyTitle = (tenant?.businessName || settingsCache.businessName || 'Comfort Pocket Ledger').toUpperCase();
+  const brand = resolveCompanyBrand(tenant, settingsCache);
+  const companyTitle = brand.businessName.toUpperCase();
   let csvContent = `${companyTitle} - DAILY SALES LOG FOR ${dateIso}\n`;
-  csvContent += `Business:,"${tenant?.businessName || settingsCache.businessName || 'Pocket Ledger'}"\n`;
-  csvContent += `Workspace Code:,"${tenant?.workspaceCode || 'LOCAL'}"\n`;
-  if (tenant?.phoneWhatsapp) csvContent += `Phone / WhatsApp:,"${tenant.phoneWhatsapp}"\n`;
-  if (tenant?.email) csvContent += `Email:,"${tenant.email}"\n`;
-  if (tenant?.address || tenant?.city) csvContent += `Address:,"${[tenant.address, tenant.city].filter(Boolean).join(', ')}"\n`;
+  csvContent += `Business:,"${brand.businessName}"\n`;
+  csvContent += `Workspace Code:,"${brand.workspaceCode || 'LOCAL'}"\n`;
+  if (brand.phone) csvContent += `Phone / WhatsApp:,"${brand.phone}"\n`;
+  if (brand.email) csvContent += `Email:,"${brand.email}"\n`;
+  if (brand.address || brand.city) csvContent += `Address:,"${[brand.address, brand.city].filter(Boolean).join(', ')}"\n`;
   csvContent += `Prepared By:,"${activeUser?.displayName || settingsCache.ownerName || 'Staff'} (${
     activeUser?.role?.toUpperCase() || 'USER'
   })"\n`;
   csvContent += `Generated:,"${new Date().toLocaleString()}"\n\n`;
 
-  csvContent += 'Time,Staff Member,Type,Status,Amount (USD),Payment/Category,Customer (Debtor),Description,Notes\n';
+  csvContent += 'Time,Staff Member,Type,Status,Amount (USD),Payment/Category,Customer,Description,Notes\n';
 
   const combinedEntries: Array<{
     createdAt: number;
@@ -2105,17 +2162,18 @@ export function exportPeriodReportCsv(params: {
   const activeUser = activeSession?.user;
   const report = computePeriodReportData(params);
 
+  const brand = resolveCompanyBrand(tenant, settingsCache);
   const startStr = new Date(params.startMs).toISOString().split('T')[0];
   const endStr = new Date(params.endMs).toISOString().split('T')[0];
-  const companyTitle = (tenant?.businessName || settingsCache.businessName || 'Comfort Pocket Ledger').toUpperCase();
+  const companyTitle = brand.businessName.toUpperCase();
 
   let csv = `${companyTitle} - ${params.reportTitle.toUpperCase()}\n`;
-  csv += `Company Name:,"${tenant?.businessName || settingsCache.businessName || 'Comfort Pocket Ledger'}"\n`;
-  if (tenant?.workspaceCode) csv += `Workspace Code:,"${tenant.workspaceCode}"\n`;
-  if (tenant?.phoneWhatsapp) csv += `Phone / WhatsApp:,"${tenant.phoneWhatsapp}"\n`;
-  if (tenant?.email) csv += `Email:,"${tenant.email}"\n`;
-  if (tenant?.address || tenant?.city) {
-    csv += `Address:,"${[tenant.address, tenant.city].filter(Boolean).join(', ')}"\n`;
+  csv += `Company Name:,"${brand.businessName}"\n`;
+  if (brand.workspaceCode) csv += `Workspace Code:,"${brand.workspaceCode}"\n`;
+  if (brand.phone) csv += `Phone / WhatsApp:,"${brand.phone}"\n`;
+  if (brand.email) csv += `Email:,"${brand.email}"\n`;
+  if (brand.address || brand.city) {
+    csv += `Address:,"${[brand.address, brand.city].filter(Boolean).join(', ')}"\n`;
   }
   csv += `Interval:,"${params.interval.toUpperCase()} (${startStr} to ${endStr})"\n`;
   csv += `Compiled By:,"${activeUser?.displayName || 'Manager'} (${activeUser?.role?.toUpperCase() || 'STAFF'})"\n`;

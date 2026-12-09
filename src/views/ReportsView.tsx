@@ -46,6 +46,7 @@ import type { Translations } from '../i18n/translations';
 interface ReportsViewProps {
   t: Translations;
   onBack?: () => void;
+  embedded?: boolean;
 }
 
 function toLocalDateInput(d: Date): string {
@@ -69,7 +70,7 @@ function parseDateBounds(fromStr: string, toStr: string): { startMs: number; end
   return { startMs: start.getTime(), endMs: end.getTime() };
 }
 
-export const ReportsView: React.FC<ReportsViewProps> = ({ t, onBack }) => {
+export const ReportsView: React.FC<ReportsViewProps> = ({ t, onBack, embedded = false }) => {
   const todayStr = toLocalDateInput(new Date());
   const [interval, setInterval] = useState<ReportIntervalType>('daily');
   const [fromDate, setFromDate] = useState<string>(todayStr);
@@ -167,31 +168,33 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ t, onBack }) => {
   const isProfitable = report.netProfitCents >= 0;
 
   return (
-    <div className="space-y-4 pb-12" id="reports-view-container">
+    <div className={`space-y-4 ${embedded ? '' : 'pb-12'}`} id="reports-view-container">
       {/* Header Bar */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
-          {onBack && (
-            <button
-              type="button"
-              onClick={onBack}
-              className="p-2 rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-100"
-              title="Back"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </button>
-          )}
-          <div>
-            <h2 className="text-base font-black text-slate-900 flex items-center gap-1.5">
-              <FileBarChart2 className="w-5 h-5 text-indigo-600" />
-              <span>{t.reports} & Analytics</span>
-            </h2>
-            <p className="text-[11px] text-slate-500 font-medium">
-              Compile date-interval workspace reports with company letterhead (PDF / CSV)
-            </p>
+      {!embedded && (
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            {onBack && (
+              <button
+                type="button"
+                onClick={onBack}
+                className="p-2 rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-100"
+                title="Back"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
+            <div>
+              <h2 className="text-base font-black text-slate-900 flex items-center gap-1.5">
+                <FileBarChart2 className="w-5 h-5 text-indigo-600" />
+                <span>{t.reports} & Analytics</span>
+              </h2>
+              <p className="text-[11px] text-slate-500 font-medium">
+                Compile date-interval workspace reports with company letterhead (PDF / CSV)
+              </p>
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {exportNotice && (
         <div className="p-3 bg-emerald-600 text-white rounded-2xl text-xs font-bold flex items-center gap-2 shadow-md">

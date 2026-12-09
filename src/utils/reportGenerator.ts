@@ -423,7 +423,7 @@ export function generateDebtorsSummaryPdf(): void {
 
   let y = drawA4CompanyLetterhead(pdf, {
     brand,
-    docBadgeTitle: 'DEBTORS LEDGER',
+    docBadgeTitle: 'CUSTOMERS LEDGER',
     docBadgeSub: `${debtors.length} Customers`,
     statusText: new Date().toLocaleDateString('en-GB', {
       day: '2-digit',
@@ -456,13 +456,14 @@ export function generateDebtorsSummaryPdf(): void {
     pdf.setFillColor(241, 245, 249);
     pdf.rect(16, y, pageW - 32, 7.5, 'F');
     pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(7.5);
+    pdf.setFontSize(7.2);
     pdf.setTextColor(51, 65, 85);
     pdf.text('CUSTOMER NAME', 18, y + 5);
-    pdf.text('PHONE / WHATSAPP', 82, y + 5);
-    pdf.text('CREDIT TAKEN', 136, y + 5, { align: 'right' });
-    pdf.text('REPAID', 164, y + 5, { align: 'right' });
-    pdf.text('BALANCE OWED', pageW - 18, y + 5, { align: 'right' });
+    pdf.text('PHONE / WHATSAPP', 68, y + 5);
+    pdf.text('EXPECTED REPAY', 110, y + 5);
+    pdf.text('CREDIT TAKEN', 146, y + 5, { align: 'right' });
+    pdf.text('REPAID', 168, y + 5, { align: 'right' });
+    pdf.text('BALANCE DUE', pageW - 18, y + 5, { align: 'right' });
     y += 10;
   };
 
@@ -474,16 +475,25 @@ export function generateDebtorsSummaryPdf(): void {
       y = 18;
       drawHeader();
     }
+    const dueStr = d.expectedRepaymentDate
+      ? new Date(d.expectedRepaymentDate).toLocaleDateString('en-GB', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+        })
+      : '—';
+
     pdf.setFont('helvetica', 'bold');
-    pdf.setFontSize(8.5);
+    pdf.setFontSize(8.2);
     pdf.setTextColor(15, 23, 42);
-    pdf.text(d.name, 18, y);
+    pdf.text(d.name.slice(0, 26), 18, y);
 
     pdf.setFont('helvetica', 'normal');
     pdf.setTextColor(71, 85, 105);
-    pdf.text(d.phoneNumber || '—', 82, y);
-    pdf.text(formatUsd(d.totalCreditCents), 136, y, { align: 'right' });
-    pdf.text(formatUsd(d.totalPaidCents), 164, y, { align: 'right' });
+    pdf.text((d.phoneNumber || '—').slice(0, 18), 68, y);
+    pdf.text(dueStr, 110, y);
+    pdf.text(formatUsd(d.totalCreditCents), 146, y, { align: 'right' });
+    pdf.text(formatUsd(d.totalPaidCents), 168, y, { align: 'right' });
 
     pdf.setFont('helvetica', 'bold');
     pdf.setTextColor(d.balanceCents > 0 ? 180 : 16, d.balanceCents > 0 ? 83 : 185, d.balanceCents > 0 ? 9 : 129);
@@ -497,7 +507,7 @@ export function generateDebtorsSummaryPdf(): void {
 
   applyFootersToAllPages(pdf, brand);
   const slug = brand.businessName.toLowerCase().replace(/[^a-z0-9]+/g, '_');
-  pdf.save(`${slug}_debtors_ledger_${new Date().toISOString().split('T')[0]}.pdf`);
+  pdf.save(`${slug}_customers_ledger_${new Date().toISOString().split('T')[0]}.pdf`);
 }
 
 export function generateSingleDebtorStatementPdf(debtorId: string): void {
@@ -514,7 +524,7 @@ export function generateSingleDebtorStatementPdf(debtorId: string): void {
 
   let y = drawA4CompanyLetterhead(pdf, {
     brand,
-    docBadgeTitle: 'ACCOUNT STATEMENT',
+    docBadgeTitle: 'CUSTOMER STATEMENT',
     docBadgeSub: debtor.name,
     statusText: `Balance: ${formatUsd(debtor.balanceCents)}`,
     accentRgb: [217, 119, 6],
@@ -522,22 +532,30 @@ export function generateSingleDebtorStatementPdf(debtorId: string): void {
 
   // Customer Details Card
   pdf.setFillColor(248, 250, 252);
-  pdf.roundedRect(16, y, pageW - 32, 20, 2, 2, 'F');
+  pdf.roundedRect(16, y, pageW - 32, 23, 2, 2, 'F');
   pdf.setFont('helvetica', 'bold');
   pdf.setFontSize(10);
   pdf.setTextColor(15, 23, 42);
-  pdf.text(`Customer: ${debtor.name}`, 20, y + 7);
+  pdf.text(`Customer: ${debtor.name}`, 20, y + 6.5);
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(8.5);
   pdf.setTextColor(71, 85, 105);
-  if (debtor.phoneNumber) pdf.text(`Phone: ${debtor.phoneNumber}`, 20, y + 13);
+  if (debtor.phoneNumber) pdf.text(`Phone: ${debtor.phoneNumber}`, 20, y + 12.5);
+  if (debtor.expectedRepaymentDate) {
+    const dueStr = new Date(debtor.expectedRepaymentDate).toLocaleDateString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+    });
+    pdf.text(`Expected Repayment Date: ${dueStr}`, 20, y + 18);
+  }
 
   pdf.setFont('helvetica', 'bold');
-  pdf.text(`Credit Issued: ${formatUsd(debtor.totalCreditCents)}`, pageW - 20, y + 7, { align: 'right' });
+  pdf.text(`Credit Issued: ${formatUsd(debtor.totalCreditCents)}`, pageW - 20, y + 6.5, { align: 'right' });
   pdf.text(`Total Repaid: ${formatUsd(debtor.totalPaidCents)}`, pageW - 20, y + 12.5, { align: 'right' });
   pdf.setTextColor(180, 83, 9);
-  pdf.text(`Balance Owed: ${formatUsd(debtor.balanceCents)}`, pageW - 20, y + 17.8, { align: 'right' });
-  y += 26;
+  pdf.text(`Balance Due: ${formatUsd(debtor.balanceCents)}`, pageW - 20, y + 18.5, { align: 'right' });
+  y += 28;
 
   pdf.setFillColor(241, 245, 249);
   pdf.rect(16, y, pageW - 32, 7.5, 'F');

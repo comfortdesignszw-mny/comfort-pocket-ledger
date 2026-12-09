@@ -140,6 +140,8 @@ export interface Debtor {
   createdByUserId?: string;
   name: string;
   phoneNumber?: string | null;
+  expectedRepaymentDate?: number | null;
+  notes?: string | null;
   createdAt: number;
   updatedAt?: number;
   syncStatus?: SyncStatus;

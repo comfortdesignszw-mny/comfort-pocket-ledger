@@ -22,19 +22,21 @@ export function usePwaInstall() {
   const [isInstalled, setIsInstalled] = useState<boolean>(false);
   const [isInstallable, setIsInstallable] = useState<boolean>(false);
   const [isIOS, setIsIOS] = useState<boolean>(false);
+  const [isDesktop, setIsDesktop] = useState<boolean>(false);
 
   useEffect(() => {
-    // Check if already installed as standalone
     const isStandalone =
       window.matchMedia('(display-mode: standalone)').matches ||
+      window.matchMedia('(display-mode: window-controls-overlay)').matches ||
       (window.navigator as unknown as { standalone?: boolean }).standalone === true;
-    
+
     setIsInstalled(isStandalone);
 
-    // Detect iOS
     const userAgent = window.navigator.userAgent.toLowerCase();
     const isIosDevice = /iphone|ipad|ipod/.test(userAgent);
+    const isMobileDevice = /android|iphone|ipad|ipod|mobile/.test(userAgent);
     setIsIOS(isIosDevice);
+    setIsDesktop(!isMobileDevice);
 
     const handleBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
@@ -79,6 +81,7 @@ export function usePwaInstall() {
     isInstallable,
     isInstalled,
     isIOS,
+    isDesktop,
     promptInstall,
   };
 }

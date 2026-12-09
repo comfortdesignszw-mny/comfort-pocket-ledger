@@ -47,6 +47,7 @@ import {
   getAllDebtors,
   getAllStockItems,
   createDebtor,
+  updateDebtor,
   findStockItemByBarcode,
   decrementStockForItems,
   getActiveUser,
@@ -54,6 +55,10 @@ import {
 import { apiSubmitEditRequest } from '../db/api';
 import { syncWithServer } from '../db/sync';
 import { parseToCents, formatUsd } from '../utils/formatters';
+import {
+  timestampToDateInputValue,
+  dateInputValueToTimestamp,
+} from '../utils/customerReminders';
 import { generateSaleReceiptPdf } from '../utils/receiptGenerator';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 import { Keypad } from './Keypad';
@@ -172,6 +177,7 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
   const [isAddingNewDebtor, setIsAddingNewDebtor] = useState<boolean>(false);
   const [newDebtorName, setNewDebtorName] = useState<string>('');
   const [newDebtorPhone, setNewDebtorPhone] = useState<string>('');
+  const [creditRepaymentDateStr, setCreditRepaymentDateStr] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string>('');
 
   // Synchronize initial stock item if passed
@@ -459,6 +465,21 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
       return;
     }
 
+    // Update expected repayment date on customer if provided for credit sale
+    if (type === 'sale' && paymentMethod === 'credit' && selectedDebtorId && creditRepaymentDateStr) {
+      const targetCustomer = debtorsList.find((d) => d.id === selectedDebtorId);
+      const repayTs = dateInputValueToTimestamp(creditRepaymentDateStr);
+      if (targetCustomer && repayTs) {
+        updateDebtor(
+          targetCustomer.id,
+          targetCustomer.name,
+          targetCustomer.phoneNumber || null,
+          repayTs,
+          targetCustomer.notes ?? null
+        );
+      }
+    }
+
     // Save transaction (New entry or Admin direct edit)
     const saved = saveTransaction({
       id: editingTransaction ? editingTransaction.id : undefined,
@@ -499,10 +520,10 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
 
     // Auto generate and download itemized PDF receipt on all successful sales
     if (type === 'sale' && !editingTransaction && downloadPdfOnSave) {
-      const debtor = selectedDebtorId ? debtorsList.find((d) => d.id === selectedDebtorId) : null;
+      const debtor = selectedDebtorId ? getAllDebtors().find((d) => d.id === selectedDebtorId) : null;
       generateSaleReceiptPdf(saved, undefined, debtor);
     } else if (type === 'sale' && editingTransaction && downloadPdfOnSave) {
-      const debtor = selectedDebtorId ? debtorsList.find((d) => d.id === selectedDebtorId) : null;
+      const debtor = selectedDebtorId ? getAllDebtors().find((d) => d.id === selectedDebtorId) : null;
       generateSaleReceiptPdf(saved, undefined, debtor);
     }
 
@@ -515,7 +536,13 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
       setErrorMessage('Please enter a customer name');
       return;
     }
-    const created = createDebtor(newDebtorName.trim(), newDebtorPhone.trim() || null);
+    const repayTs = dateInputValueToTimestamp(creditRepaymentDateStr);
+    const created = createDebtor(
+      newDebtorName.trim(),
+      newDebtorPhone.trim() || null,
+      repayTs,
+      null
+    );
     setSelectedDebtorId(created.id);
     setIsAddingNewDebtor(false);
     setNewDebtorName('');
@@ -1259,7 +1286,14 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                               key={d.id}
                               type="button"
                               id={`select-debtor-${d.id}`}
-                              onClick={() => setSelectedDebtorId(d.id)}
+                              onClick={() => {
+                                setSelectedDebtorId(d.id);
+                                if (d.expectedRepaymentDate) {
+                                  setCreditRepaymentDateStr(
+                                    timestampToDateInputValue(d.expectedRepaymentDate)
+                                  );
+                                }
+                              }}
                               className={`w-full p-2 rounded-xl text-xs text-left flex items-center justify-between border transition-all ${
                                 selectedDebtorId === d.id
                                   ? 'bg-amber-600 text-white border-amber-700 font-bold shadow-xs'
@@ -1284,6 +1318,23 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                       </div>
                     </div>
                   )}
+
+                  {/* Expected Repayment Date input for Credit Sale */}
+                  <div className="pt-2 border-t border-amber-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <label
+                      htmlFor="credit-repayment-date-input"
+                      className="text-[11px] font-bold text-amber-950"
+                    >
+                      Expected Repayment Date (Optional):
+                    </label>
+                    <input
+                      type="date"
+                      id="credit-repayment-date-input"
+                      value={creditRepaymentDateStr}
+                      onChange={(e) => setCreditRepaymentDateStr(e.target.value)}
+                      className="px-2.5 py-1.5 bg-white border border-amber-300 rounded-lg text-xs text-slate-900 font-semibold"
+                    />
+                  </div>
                 </div>
               )}
             </div>

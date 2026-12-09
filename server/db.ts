@@ -199,7 +199,7 @@ export async function initD1Schema(): Promise<void> {
       await d1Fetch(stmt);
     }
 
-    // Safely migrate pre-existing tenants tables that lack email / logo_data_url
+    // Safely migrate pre-existing tables
     try {
       const cols = await d1Fetch<{ name: string }>('PRAGMA table_info(tenants)');
       const names = new Set(cols.results.map((c) => c.name));
@@ -208,6 +208,14 @@ export async function initD1Schema(): Promise<void> {
       }
       if (!names.has('logo_data_url')) {
         await d1Fetch('ALTER TABLE tenants ADD COLUMN logo_data_url TEXT');
+      }
+      const debCols = await d1Fetch<{ name: string }>('PRAGMA table_info(debtors)');
+      const debNames = new Set(debCols.results.map((c) => c.name));
+      if (!debNames.has('expected_repayment_date')) {
+        await d1Fetch('ALTER TABLE debtors ADD COLUMN expected_repayment_date INTEGER');
+      }
+      if (!debNames.has('notes')) {
+        await d1Fetch('ALTER TABLE debtors ADD COLUMN notes TEXT');
       }
     } catch {
       // ignore if already present
@@ -222,6 +230,14 @@ export async function initD1Schema(): Promise<void> {
     }
     if (!names.has('logo_data_url')) {
       db.exec('ALTER TABLE tenants ADD COLUMN logo_data_url TEXT');
+    }
+    const debCols = db.prepare('PRAGMA table_info(debtors)').all() as Array<{ name: string }>;
+    const debNames = new Set(debCols.map((c) => c.name));
+    if (!debNames.has('expected_repayment_date')) {
+      db.exec('ALTER TABLE debtors ADD COLUMN expected_repayment_date INTEGER');
+    }
+    if (!debNames.has('notes')) {
+      db.exec('ALTER TABLE debtors ADD COLUMN notes TEXT');
     }
   }
 

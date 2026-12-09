@@ -482,6 +482,8 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     };
     await safeExec(`ALTER TABLE tenants ADD COLUMN email TEXT NOT NULL DEFAULT ''`);
     await safeExec(`ALTER TABLE tenants ADD COLUMN logo_data_url TEXT`);
+    await safeExec(`ALTER TABLE debtors ADD COLUMN expected_repayment_date INTEGER`);
+    await safeExec(`ALTER TABLE debtors ADD COLUMN notes TEXT`);
     await safeExec(`CREATE TABLE IF NOT EXISTS workspace_notifications (
       id TEXT PRIMARY KEY,
       tenant_id TEXT NOT NULL,
@@ -959,6 +961,33 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       return json({ tenant: serializeTenant(updated!) });
     }
 
+    if (method === 'DELETE' && path === '/api/tenant') {
+      if (authUser.role !== 'admin') return json({ error: 'Admin permission required' }, 403);
+      const tenantId = authUser.tenantId;
+      const existingTenant = await db.get<{ id: string }>('SELECT id FROM tenants WHERE id = ?', [tenantId]);
+      if (!existingTenant) {
+        return json({ error: 'Workspace not found' }, 404);
+      }
+
+      await db.run('DELETE FROM notification_reads WHERE tenant_id = ?', [tenantId]);
+      await db.run('DELETE FROM workspace_notifications WHERE tenant_id = ?', [tenantId]);
+      await db.run('DELETE FROM audit_logs WHERE tenant_id = ?', [tenantId]);
+      await db.run('DELETE FROM invoices_quotes WHERE tenant_id = ?', [tenantId]);
+      await db.run('DELETE FROM debtor_payments WHERE tenant_id = ?', [tenantId]);
+      await db.run('DELETE FROM transaction_edit_requests WHERE tenant_id = ?', [tenantId]);
+      await db.run('DELETE FROM transactions WHERE tenant_id = ?', [tenantId]);
+      await db.run('DELETE FROM debtors WHERE tenant_id = ?', [tenantId]);
+      await db.run('DELETE FROM stock_items WHERE tenant_id = ?', [tenantId]);
+      await db.run('DELETE FROM users WHERE tenant_id = ?', [tenantId]);
+      await db.run('DELETE FROM tenants WHERE id = ?', [tenantId]);
+
+      return json(
+        { ok: true, deletedTenantId: tenantId },
+        200,
+        { 'Set-Cookie': buildSessionCookieHeader(null, request) }
+      );
+    }
+
     if (method === 'GET' && path === '/api/users') {
       if (authUser.role === 'sales_rep') return json({ error: 'Permission denied' }, 403);
       const rows = await db.all<Omit<UserRow, 'pin_hash'>>(
@@ -1087,22 +1116,68 @@ export async function onRequest(context: PagesContext): Promise<Response> {
       for (const d of body.debtors || []) {
         const id = String(d.id || '');
         if (!id || typeof d.name !== 'string' || !d.name.trim()) continue;
+        const cleanName = d.name.trim();
         const existing = await db.get<{ id: string; tenant_id: string }>(
           'SELECT id, tenant_id FROM debtors WHERE id = ?',
           [id]
         );
         if (existing && existing.tenant_id !== authUser.tenantId) continue;
-        if (!existing) {
-          await db.run(
-            `INSERT INTO debtors (id, tenant_id, created_by_user_id, name, phone_number, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [id, authUser.tenantId, authUser.userId, d.name.trim(), typeof d.phoneNumber === 'string' ? d.phoneNumber : null, typeof d.createdAt === 'number' ? d.createdAt : now, now]
-          );
-        } else {
-          await db.run(
-            `UPDATE debtors SET name = ?, phone_number = ?, updated_at = ? WHERE id = ? AND tenant_id = ?`,
-            [d.name.trim(), typeof d.phoneNumber === 'string' ? d.phoneNumber : null, now, id, authUser.tenantId]
-          );
+
+        const deletedAt =
+          authUser.role === 'admin' && typeof d.deletedAt === 'number' ? d.deletedAt : null;
+        const expectedRepaymentDate =
+          typeof d.expectedRepaymentDate === 'number' && Number.isFinite(d.expectedRepaymentDate)
+            ? d.expectedRepaymentDate
+            : null;
+        const notes = typeof d.notes === 'string' && d.notes.trim() ? d.notes.trim() : null;
+
+        const writeDebtor = async () => {
+          if (!existing) {
+            await db.run(
+              `INSERT INTO debtors (id, tenant_id, created_by_user_id, name, phone_number, expected_repayment_date, notes, created_at, updated_at, deleted_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                id,
+                authUser.tenantId,
+                authUser.userId,
+                cleanName,
+                typeof d.phoneNumber === 'string' ? d.phoneNumber : null,
+                expectedRepaymentDate,
+                notes,
+                typeof d.createdAt === 'number' ? d.createdAt : now,
+                now,
+                deletedAt,
+              ]
+            );
+          } else {
+            await db.run(
+              `UPDATE debtors
+               SET name = ?, phone_number = ?, expected_repayment_date = ?, notes = ?, updated_at = ?, deleted_at = COALESCE(?, deleted_at)
+               WHERE id = ? AND tenant_id = ?`,
+              [
+                cleanName,
+                typeof d.phoneNumber === 'string' ? d.phoneNumber : null,
+                expectedRepaymentDate,
+                notes,
+                now,
+                deletedAt,
+                id,
+                authUser.tenantId,
+              ]
+            );
+          }
+        };
+
+        try {
+          await writeDebtor();
+        } catch (err) {
+          const msg = err instanceof Error ? err.message.toLowerCase() : '';
+          if (msg.includes('no such column') || msg.includes('has no column')) {
+            await ensureSchemaEvolution();
+            await writeDebtor();
+          } else {
+            throw err;
+          }
         }
         acceptedIds.debtors.push(id);
       }
@@ -1597,6 +1672,8 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           createdByUserId: d.created_by_user_id,
           name: d.name,
           phoneNumber: d.phone_number,
+          expectedRepaymentDate: d.expected_repayment_date ?? null,
+          notes: d.notes ?? null,
           createdAt: d.created_at,
           updatedAt: d.updated_at,
           syncStatus: 'synced',
