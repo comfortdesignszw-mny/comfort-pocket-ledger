@@ -18,8 +18,13 @@ import {
   X,
   Package,
   DollarSign,
-  Users,
   ShoppingCart,
+  MessageCircle,
+  MessageSquare,
+  Calendar,
+  Copy,
+  Check,
+  Clock,
 } from 'lucide-react';
 import type {
   InvoiceQuote,
@@ -33,14 +38,23 @@ import {
   convertQuoteToInvoice,
   convertInvoiceToSale,
   deleteInvoiceQuote,
+  markInvoiceReminderSent,
   getAllDebtors,
+  updateDebtor,
   getAllStockItems,
   getActiveUser,
+  getActiveTenant,
+  getAppSettings,
 } from '../db/storage';
 import { formatUsd, formatDate, parseToCents } from '../utils/formatters';
 import { generateInvoiceOrQuotePdf } from '../utils/invoiceGenerator';
 import { generateSaleReceiptPdf } from '../utils/receiptGenerator';
 import { playSuccessChime } from '../utils/audio';
+import {
+  buildInvoiceReminderLinks,
+  dateInputValueToTimestamp,
+  timestampToDateInputValue,
+} from '../utils/customerReminders';
 import type { Translations } from '../i18n/translations';
 
 interface InvoicesViewProps {
@@ -60,6 +74,9 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ t, onBack, onToast }
   const [items, setItems] = useState<TransactionLineItem[]>([]);
   const [discountStr, setDiscountStr] = useState('');
   const [validDays, setValidDays] = useState('7');
+  const [dueDateStr, setDueDateStr] = useState(() =>
+    timestampToDateInputValue(Date.now() + 7 * 24 * 60 * 60 * 1000)
+  );
   const [notes, setNotes] = useState('');
 
   // Custom line item input
@@ -71,6 +88,8 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ t, onBack, onToast }
   const [payModalDoc, setPayModalDoc] = useState<InvoiceQuote | null>(null);
   const [payMethod, setPayMethod] = useState<PaymentMethod>('cash');
   const [payDebtorId, setPayDebtorId] = useState('');
+  const [payRepayDateStr, setPayRepayDateStr] = useState('');
+  const [copiedInvId, setCopiedInvId] = useState<string | null>(null);
 
   const docs = getAllInvoicesQuotes().filter((d) =>
     filterType === 'all' ? true : d.docType === filterType
@@ -78,8 +97,12 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ t, onBack, onToast }
   const debtors = getAllDebtors();
   const stockItems = getAllStockItems();
   const activeUser = getActiveUser();
+  const activeTenant = getActiveTenant();
+  const settings = getAppSettings();
+  const bizName = activeTenant?.businessName || settings.businessName || 'our company';
 
   const openCreator = (type: InvoiceDocType) => {
+    const defaultDays = type === 'quotation' ? 14 : 7;
     setDocType(type);
     setCustomerId('');
     setCustomerName('');
@@ -87,7 +110,8 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ t, onBack, onToast }
     setCustomerAddress('');
     setItems([]);
     setDiscountStr('');
-    setValidDays(type === 'quotation' ? '14' : '7');
+    setValidDays(String(defaultDays));
+    setDueDateStr(timestampToDateInputValue(Date.now() + defaultDays * 24 * 60 * 60 * 1000));
     setNotes('');
     setIsCreatorOpen(true);
   };
@@ -160,6 +184,8 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ t, onBack, onToast }
     e.preventDefault();
     if (!customerName.trim() || items.length === 0) return;
     const days = Math.max(1, parseInt(validDays, 10) || 7);
+    const explicitDueTs = dateInputValueToTimestamp(dueDateStr);
+    const dueTs = explicitDueTs || Date.now() + days * 24 * 60 * 60 * 1000;
 
     const saved = saveInvoiceQuote({
       docType,
@@ -172,7 +198,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ t, onBack, onToast }
       discountUsd: discountCents,
       totalUsd: totalCents,
       status: 'sent',
-      dueOrValidUntil: Date.now() + days * 24 * 60 * 60 * 1000,
+      dueOrValidUntil: dueTs,
       notes: notes.trim() || null,
     });
 
@@ -191,6 +217,20 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ t, onBack, onToast }
     }
   };
 
+  const handleCopyInvoiceReminder = async (doc: InvoiceQuote) => {
+    const links = buildInvoiceReminderLinks(doc, bizName);
+    try {
+      await navigator.clipboard.writeText(links.message);
+      markInvoiceReminderSent(doc.id);
+      setCopiedInvId(doc.id);
+      onToast?.(`Reminder copied & marked sent for ${doc.docNumber}. Reminders stopped.`);
+      setTimeout(() => setCopiedInvId(null), 2500);
+    } catch {
+      markInvoiceReminderSent(doc.id);
+      onToast?.(`Reminder marked sent for ${doc.docNumber}.`);
+    }
+  };
+
   const handleConfirmPaidSale = () => {
     if (!payModalDoc) return;
     const debtorId = payMethod === 'credit' ? payDebtorId || payModalDoc.customerId : null;
@@ -199,10 +239,29 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ t, onBack, onToast }
       return;
     }
 
+    const repayTs = payMethod === 'credit' ? dateInputValueToTimestamp(payRepayDateStr) : null;
+    if (payMethod === 'credit' && !repayTs) {
+      onToast?.('Expected repayment date is required for credit sales.');
+      return;
+    }
+
+    if (payMethod === 'credit' && debtorId && repayTs) {
+      const targetDebtor = debtors.find((d) => d.id === debtorId);
+      if (targetDebtor) {
+        updateDebtor(
+          targetDebtor.id,
+          targetDebtor.name,
+          targetDebtor.phoneNumber || null,
+          repayTs,
+          targetDebtor.notes ?? null
+        );
+      }
+    }
+
     const result = convertInvoiceToSale(payModalDoc.id, payMethod, debtorId);
     if (result) {
       playSuccessChime();
-      const deb = debtorId ? debtors.find((d) => d.id === debtorId) || null : null;
+      const deb = debtorId ? getAllDebtors().find((d) => d.id === debtorId) || null : null;
       generateSaleReceiptPdf(result.transaction, undefined, deb);
       onToast?.(`Invoice ${result.invoice.docNumber} recorded as Sale & Receipt PDF downloaded!`);
     }
@@ -282,6 +341,22 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ t, onBack, onToast }
             const isQuote = doc.docType === 'quotation';
             const isPaid = doc.status === 'paid';
             const isConverted = doc.status === 'converted';
+            const dueMs = doc.dueOrValidUntil || null;
+            const todayStart = new Date(
+              new Date().getFullYear(),
+              new Date().getMonth(),
+              new Date().getDate()
+            ).getTime();
+            const dueDayStart = dueMs
+              ? new Date(
+                  new Date(dueMs).getFullYear(),
+                  new Date(dueMs).getMonth(),
+                  new Date(dueMs).getDate()
+                ).getTime()
+              : null;
+            const isOverdue = Boolean(!isQuote && !isPaid && dueDayStart && dueDayStart < todayStart);
+            const isDueToday = Boolean(!isQuote && !isPaid && dueDayStart && dueDayStart === todayStart);
+            const reminderLinks = !isQuote && !isPaid ? buildInvoiceReminderLinks(doc, bizName) : null;
 
             return (
               <div
@@ -314,12 +389,41 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ t, onBack, onToast }
                       >
                         {doc.status}
                       </span>
+                      {doc.reminderSentAt && !isPaid && !isQuote && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 inline-flex items-center gap-1">
+                          <Check className="w-3 h-3" />
+                          Reminder Sent
+                        </span>
+                      )}
                     </div>
                     <h4 className="font-bold text-sm text-slate-900 mt-1">{doc.customerName}</h4>
                     <p className="text-[11px] text-slate-500">
                       {doc.items.length} item(s) • {formatDate(doc.createdAt)}
                       {doc.createdByName ? ` • By ${doc.createdByName}` : ''}
                     </p>
+                    {dueMs && (
+                      <p
+                        className={`text-[11px] font-bold mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md ${
+                          isPaid
+                            ? 'bg-slate-100 text-slate-600'
+                            : isOverdue
+                            ? 'bg-rose-100 text-rose-800'
+                            : isDueToday
+                            ? 'bg-amber-100 text-amber-900'
+                            : 'bg-indigo-50 text-indigo-800'
+                        }`}
+                      >
+                        <Clock className="w-3 h-3" />
+                        <span>
+                          {isQuote ? 'Valid until ' : isOverdue ? 'Overdue: ' : isDueToday ? 'Due Today: ' : 'Due: '}
+                          {new Date(dueMs).toLocaleDateString('en-GB', {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric',
+                          })}
+                        </span>
+                      </p>
+                    )}
                   </div>
 
                   <div className="text-right">
@@ -328,6 +432,64 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ t, onBack, onToast }
                     </div>
                   </div>
                 </div>
+
+                {/* Admin / Client Reminder Bar on Unpaid Invoices */}
+                {!isQuote && !isPaid && activeUser?.role === 'admin' && reminderLinks && (
+                  <div className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-amber-900">
+                        Client Payment Reminder
+                      </span>
+                      {doc.reminderSentAt && (
+                        <span className="text-[10px] font-bold text-emerald-700">
+                          Sent {formatDate(doc.reminderSentAt)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {reminderLinks.whatsappHref && (
+                        <a
+                          href={reminderLinks.whatsappHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => {
+                            markInvoiceReminderSent(doc.id);
+                            onToast?.(`WhatsApp reminder opened for ${doc.docNumber}.`);
+                          }}
+                          className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold inline-flex items-center gap-1"
+                        >
+                          <MessageCircle className="w-3 h-3" />
+                          <span>{t.remindWhatsapp}</span>
+                        </a>
+                      )}
+                      {reminderLinks.smsHref && (
+                        <a
+                          href={reminderLinks.smsHref}
+                          onClick={() => {
+                            markInvoiceReminderSent(doc.id);
+                            onToast?.(`SMS reminder opened for ${doc.docNumber}.`);
+                          }}
+                          className="px-2.5 py-1 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-[11px] font-bold inline-flex items-center gap-1"
+                        >
+                          <MessageSquare className="w-3 h-3" />
+                          <span>{t.remindSms}</span>
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleCopyInvoiceReminder(doc)}
+                        className="px-2.5 py-1 bg-white hover:bg-amber-100 border border-amber-300 text-amber-950 rounded-lg text-[11px] font-bold inline-flex items-center gap-1"
+                      >
+                        {copiedInvId === doc.id ? (
+                          <Check className="w-3 h-3 text-emerald-600" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>{copiedInvId === doc.id ? 'Copied & Sent' : 'Copy Message'}</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex items-center gap-2 flex-wrap pt-2 border-t border-slate-100">
                   <button
@@ -355,7 +517,14 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ t, onBack, onToast }
                       type="button"
                       onClick={() => {
                         setPayMethod('cash');
-                        setPayDebtorId(doc.customerId || '');
+                        const dId = doc.customerId || '';
+                        setPayDebtorId(dId);
+                        const deb = dId ? debtors.find((d) => d.id === dId) : undefined;
+                        setPayRepayDateStr(
+                          deb?.expectedRepaymentDate
+                            ? timestampToDateInputValue(deb.expectedRepaymentDate)
+                            : ''
+                        );
                         setPayModalDoc(doc);
                       }}
                       className="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-xs"
@@ -543,7 +712,7 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ t, onBack, onToast }
                 </div>
               )}
 
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div>
                   <label className="text-xs font-bold text-slate-700 block mb-1">
                     Discount (USD)
@@ -565,8 +734,34 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ t, onBack, onToast }
                     type="number"
                     min="1"
                     value={validDays}
-                    onChange={(e) => setValidDays(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setValidDays(val);
+                      const d = Math.max(1, parseInt(val, 10) || 1);
+                      setDueDateStr(timestampToDateInputValue(Date.now() + d * 24 * 60 * 60 * 1000));
+                    }}
                     className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-700 flex items-center gap-1 mb-1">
+                    <Calendar className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>{docType === 'quotation' ? 'Valid Until Date' : 'Expected Payment Date *'}</span>
+                  </label>
+                  <input
+                    type="date"
+                    value={dueDateStr}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      setDueDateStr(nextDate);
+                      const ts = dateInputValueToTimestamp(nextDate);
+                      if (ts) {
+                        const diffDays = Math.max(1, Math.ceil((ts - Date.now()) / (24 * 60 * 60 * 1000)));
+                        setValidDays(String(diffDays));
+                      }
+                    }}
+                    required
+                    className="w-full px-3 py-2 border border-slate-300 rounded-xl text-sm font-semibold text-slate-900"
                   />
                 </div>
               </div>
@@ -647,22 +842,44 @@ export const InvoicesView: React.FC<InvoicesViewProps> = ({ t, onBack, onToast }
             </div>
 
             {payMethod === 'credit' && (
-              <div>
-                <label className="text-xs font-bold text-slate-700 block mb-1">
-                  Credit Customer Account *
-                </label>
-                <select
-                  value={payDebtorId}
-                  onChange={(e) => setPayDebtorId(e.target.value)}
-                  className="w-full px-3 py-2 border border-amber-300 rounded-xl text-xs bg-amber-50"
-                >
-                  <option value="">-- Select customer --</option>
-                  {debtors.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.name}
-                    </option>
-                  ))}
-                </select>
+              <div className="space-y-2.5">
+                <div>
+                  <label className="text-xs font-bold text-slate-700 block mb-1">
+                    Credit Customer Account *
+                  </label>
+                  <select
+                    value={payDebtorId}
+                    onChange={(e) => {
+                      const dId = e.target.value;
+                      setPayDebtorId(dId);
+                      const deb = debtors.find((d) => d.id === dId);
+                      if (deb?.expectedRepaymentDate) {
+                        setPayRepayDateStr(timestampToDateInputValue(deb.expectedRepaymentDate));
+                      }
+                    }}
+                    className="w-full px-3 py-2 border border-amber-300 rounded-xl text-xs bg-amber-50"
+                  >
+                    <option value="">-- Select customer --</option>
+                    {debtors.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-700 block mb-1">
+                    {t.expectedRepaymentDate} * <span className="text-rose-600">(Required)</span>
+                  </label>
+                  <input
+                    type="date"
+                    value={payRepayDateStr}
+                    onChange={(e) => setPayRepayDateStr(e.target.value)}
+                    required
+                    className="w-full px-3 py-2 border border-amber-300 rounded-xl text-xs font-semibold bg-white"
+                  />
+                </div>
               </div>
             )}
 

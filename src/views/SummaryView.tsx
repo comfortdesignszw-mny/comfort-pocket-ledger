@@ -36,6 +36,7 @@ import {
   exportFullJsonBackup,
   exportDailyTransactionsCsv,
   exportDailyTransactionsJson,
+  ReportIntervalType,
 } from '../db/storage';
 import { apiListUsers, getAuthToken, tryRestoreSession } from '../db/api';
 import {
@@ -55,14 +56,16 @@ type SummarySubView = 'overview' | 'compile';
 interface SummaryViewProps {
   t: Translations;
   initialSubView?: SummarySubView;
+  initialReportInterval?: ReportIntervalType;
   onToast?: (msg: string) => void;
 }
 
-export const SummaryView: React.FC<SummaryViewProps> = ({
+export const SummaryView = ({
   t,
   initialSubView = 'overview',
+  initialReportInterval = 'daily' as ReportIntervalType,
   onToast,
-}) => {
+}: SummaryViewProps) => {
   const [subView, setSubView] = useState<SummarySubView>(initialSubView);
   const [selectedRange, setSelectedRange] = useState<RangeOption>('last_7');
   const [selectedStaffFilter, setSelectedStaffFilter] = useState<string>('');
@@ -659,8 +662,8 @@ export const SummaryView: React.FC<SummaryViewProps> = ({
             )}
           </div>
 
-          {/* Date-Interval Report Compiler (Admin & Supervisor) */}
-          {isStaffLeader && <ReportsView t={t} embedded />}
+          {/* Date-Interval Report Compiler (Daily / Weekly / Monthly PDF & CSV - RBAC scoped) */}
+          <ReportsView t={t} embedded initialInterval={initialReportInterval} />
         </div>
       )}
     </div>

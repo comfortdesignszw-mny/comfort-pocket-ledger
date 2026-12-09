@@ -177,7 +177,15 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
   const [isAddingNewDebtor, setIsAddingNewDebtor] = useState<boolean>(false);
   const [newDebtorName, setNewDebtorName] = useState<string>('');
   const [newDebtorPhone, setNewDebtorPhone] = useState<string>('');
-  const [creditRepaymentDateStr, setCreditRepaymentDateStr] = useState<string>('');
+  const [creditRepaymentDateStr, setCreditRepaymentDateStr] = useState<string>(() => {
+    if (editingTransaction?.debtorId) {
+      const deb = getAllDebtors().find((d) => d.id === editingTransaction.debtorId);
+      if (deb?.expectedRepaymentDate) {
+        return timestampToDateInputValue(deb.expectedRepaymentDate);
+      }
+    }
+    return '';
+  });
   const [errorMessage, setErrorMessage] = useState<string>('');
 
   // Synchronize initial stock item if passed
@@ -434,6 +442,16 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
       return;
     }
 
+    const creditRepayTs =
+      type === 'sale' && paymentMethod === 'credit'
+        ? dateInputValueToTimestamp(creditRepaymentDateStr)
+        : null;
+
+    if (type === 'sale' && paymentMethod === 'credit' && !creditRepayTs) {
+      setErrorMessage('Expected repayment date is required for all credit sales.');
+      return;
+    }
+
     // Supervisor editing an existing transaction must submit an Edit Request for Admin approval
     if (isSupervisorEditing && editingTransaction) {
       if (!editReason.trim()) {
@@ -465,16 +483,15 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
       return;
     }
 
-    // Update expected repayment date on customer if provided for credit sale
-    if (type === 'sale' && paymentMethod === 'credit' && selectedDebtorId && creditRepaymentDateStr) {
+    // Save mandatory expected repayment date onto customer for credit sale
+    if (type === 'sale' && paymentMethod === 'credit' && selectedDebtorId && creditRepayTs) {
       const targetCustomer = debtorsList.find((d) => d.id === selectedDebtorId);
-      const repayTs = dateInputValueToTimestamp(creditRepaymentDateStr);
-      if (targetCustomer && repayTs) {
+      if (targetCustomer) {
         updateDebtor(
           targetCustomer.id,
           targetCustomer.name,
           targetCustomer.phoneNumber || null,
-          repayTs,
+          creditRepayTs,
           targetCustomer.notes ?? null
         );
       }
@@ -1319,21 +1336,35 @@ export const RecordTransactionModal: React.FC<RecordTransactionModalProps> = ({
                     </div>
                   )}
 
-                  {/* Expected Repayment Date input for Credit Sale */}
-                  <div className="pt-2 border-t border-amber-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                    <label
-                      htmlFor="credit-repayment-date-input"
-                      className="text-[11px] font-bold text-amber-950"
-                    >
-                      Expected Repayment Date (Optional):
-                    </label>
-                    <input
-                      type="date"
-                      id="credit-repayment-date-input"
-                      value={creditRepaymentDateStr}
-                      onChange={(e) => setCreditRepaymentDateStr(e.target.value)}
-                      className="px-2.5 py-1.5 bg-white border border-amber-300 rounded-lg text-xs text-slate-900 font-semibold"
-                    />
+                  {/* Mandatory Expected Repayment Date input for Credit Sale */}
+                  <div className="pt-2 border-t border-amber-200/80 space-y-1">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <label
+                        htmlFor="credit-repayment-date-input"
+                        className="text-[11px] font-bold text-amber-950 flex items-center gap-1"
+                      >
+                        <span>{t.expectedRepaymentDate} *</span>
+                        <span className="text-[10px] font-black uppercase px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 border border-rose-200">
+                          Required
+                        </span>
+                      </label>
+                      <input
+                        type="date"
+                        id="credit-repayment-date-input"
+                        value={creditRepaymentDateStr}
+                        onChange={(e) => {
+                          setCreditRepaymentDateStr(e.target.value);
+                          if (errorMessage) setErrorMessage('');
+                        }}
+                        required={paymentMethod === 'credit'}
+                        className={`px-2.5 py-1.5 bg-white border rounded-lg text-xs text-slate-900 font-semibold ${
+                          !creditRepaymentDateStr ? 'border-rose-400 ring-1 ring-rose-200' : 'border-amber-300'
+                        }`}
+                      />
+                    </div>
+                    <p className="text-[10px] text-amber-800">
+                      08:00 AM payment due reminder will alert on this date until marked as paid.
+                    </p>
                   </div>
                 </div>
               )}

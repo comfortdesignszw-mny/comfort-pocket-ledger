@@ -157,6 +157,7 @@ CREATE TABLE IF NOT EXISTS invoices_quotes (
   total_usd INTEGER NOT NULL,
   status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft', 'sent', 'accepted', 'paid', 'overdue', 'converted')),
   due_or_valid_until INTEGER,
+  reminder_sent_at INTEGER,
   notes TEXT,
   converted_tx_id TEXT,
   created_at INTEGER NOT NULL,

@@ -484,6 +484,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
     await safeExec(`ALTER TABLE tenants ADD COLUMN logo_data_url TEXT`);
     await safeExec(`ALTER TABLE debtors ADD COLUMN expected_repayment_date INTEGER`);
     await safeExec(`ALTER TABLE debtors ADD COLUMN notes TEXT`);
+    await safeExec(`ALTER TABLE invoices_quotes ADD COLUMN reminder_sent_at INTEGER`);
     await safeExec(`CREATE TABLE IF NOT EXISTS workspace_notifications (
       id TEXT PRIMARY KEY,
       tenant_id TEXT NOT NULL,
@@ -1485,7 +1486,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           if (authUser.role === 'sales_rep' && existing.created_by_user_id !== authUser.userId) continue;
           await db.run(
             `UPDATE invoices_quotes SET doc_type = ?, customer_id = ?, customer_name = ?, customer_phone = ?, customer_address = ?,
-             items_json = ?, subtotal_usd = ?, discount_usd = ?, total_usd = ?, status = ?, due_or_valid_until = ?, notes = ?, converted_tx_id = ?, updated_at = ?
+             items_json = ?, subtotal_usd = ?, discount_usd = ?, total_usd = ?, status = ?, due_or_valid_until = ?, reminder_sent_at = ?, notes = ?, converted_tx_id = ?, updated_at = ?
              WHERE id = ? AND tenant_id = ?`,
             [
               docType,
@@ -1499,6 +1500,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
               typeof inv.totalUsd === 'number' ? inv.totalUsd : 0,
               status,
               typeof inv.dueOrValidUntil === 'number' ? inv.dueOrValidUntil : null,
+              typeof inv.reminderSentAt === 'number' ? inv.reminderSentAt : null,
               typeof inv.notes === 'string' ? inv.notes : null,
               typeof inv.convertedTxId === 'string' ? inv.convertedTxId : null,
               now,
@@ -1511,9 +1513,9 @@ export async function onRequest(context: PagesContext): Promise<Response> {
             `INSERT INTO invoices_quotes (
                id, tenant_id, doc_type, doc_number, created_by_user_id, created_by_name,
                customer_id, customer_name, customer_phone, customer_address, items_json,
-               subtotal_usd, discount_usd, total_usd, status, due_or_valid_until,
+               subtotal_usd, discount_usd, total_usd, status, due_or_valid_until, reminder_sent_at,
                notes, converted_tx_id, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               id,
               authUser.tenantId,
@@ -1531,6 +1533,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
               typeof inv.totalUsd === 'number' ? inv.totalUsd : 0,
               status,
               typeof inv.dueOrValidUntil === 'number' ? inv.dueOrValidUntil : null,
+              typeof inv.reminderSentAt === 'number' ? inv.reminderSentAt : null,
               typeof inv.notes === 'string' ? inv.notes : null,
               typeof inv.convertedTxId === 'string' ? inv.convertedTxId : null,
               typeof inv.createdAt === 'number' ? inv.createdAt : now,
@@ -1722,6 +1725,7 @@ export async function onRequest(context: PagesContext): Promise<Response> {
           totalUsd: inv.total_usd,
           status: inv.status,
           dueOrValidUntil: inv.due_or_valid_until,
+          reminderSentAt: inv.reminder_sent_at ?? null,
           notes: inv.notes,
           convertedTxId: inv.converted_tx_id,
           createdAt: inv.created_at,

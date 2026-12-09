@@ -217,6 +217,11 @@ export async function initD1Schema(): Promise<void> {
       if (!debNames.has('notes')) {
         await d1Fetch('ALTER TABLE debtors ADD COLUMN notes TEXT');
       }
+      const invCols = await d1Fetch<{ name: string }>('PRAGMA table_info(invoices_quotes)');
+      const invNames = new Set(invCols.results.map((c) => c.name));
+      if (!invNames.has('reminder_sent_at')) {
+        await d1Fetch('ALTER TABLE invoices_quotes ADD COLUMN reminder_sent_at INTEGER');
+      }
     } catch {
       // ignore if already present
     }
@@ -238,6 +243,11 @@ export async function initD1Schema(): Promise<void> {
     }
     if (!debNames.has('notes')) {
       db.exec('ALTER TABLE debtors ADD COLUMN notes TEXT');
+    }
+    const invCols = db.prepare('PRAGMA table_info(invoices_quotes)').all() as Array<{ name: string }>;
+    const invNames = new Set(invCols.map((c) => c.name));
+    if (!invNames.has('reminder_sent_at')) {
+      db.exec('ALTER TABLE invoices_quotes ADD COLUMN reminder_sent_at INTEGER');
     }
   }
 

@@ -1225,7 +1225,7 @@ async function startServer() {
             `UPDATE invoices_quotes
              SET doc_type = ?, customer_id = ?, customer_name = ?, customer_phone = ?, customer_address = ?,
                  items_json = ?, subtotal_usd = ?, discount_usd = ?, total_usd = ?, status = ?,
-                 due_or_valid_until = ?, notes = ?, converted_tx_id = ?, updated_at = ?
+                 due_or_valid_until = ?, reminder_sent_at = ?, notes = ?, converted_tx_id = ?, updated_at = ?
              WHERE id = ? AND tenant_id = ?`,
             [
               docType,
@@ -1239,6 +1239,7 @@ async function startServer() {
               typeof inv.totalUsd === 'number' ? inv.totalUsd : 0,
               status,
               typeof inv.dueOrValidUntil === 'number' ? inv.dueOrValidUntil : null,
+              typeof inv.reminderSentAt === 'number' ? inv.reminderSentAt : null,
               typeof inv.notes === 'string' ? inv.notes : null,
               typeof inv.convertedTxId === 'string' ? inv.convertedTxId : null,
               now,
@@ -1251,9 +1252,9 @@ async function startServer() {
             `INSERT INTO invoices_quotes (
                id, tenant_id, doc_type, doc_number, created_by_user_id, created_by_name,
                customer_id, customer_name, customer_phone, customer_address, items_json,
-               subtotal_usd, discount_usd, total_usd, status, due_or_valid_until,
+               subtotal_usd, discount_usd, total_usd, status, due_or_valid_until, reminder_sent_at,
                notes, converted_tx_id, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             [
               id,
               authUser.tenantId,
@@ -1271,6 +1272,7 @@ async function startServer() {
               typeof inv.totalUsd === 'number' ? inv.totalUsd : 0,
               status,
               typeof inv.dueOrValidUntil === 'number' ? inv.dueOrValidUntil : null,
+              typeof inv.reminderSentAt === 'number' ? inv.reminderSentAt : null,
               typeof inv.notes === 'string' ? inv.notes : null,
               typeof inv.convertedTxId === 'string' ? inv.convertedTxId : null,
               typeof inv.createdAt === 'number' ? inv.createdAt : now,
@@ -1486,6 +1488,7 @@ async function startServer() {
           totalUsd: inv.total_usd,
           status: inv.status,
           dueOrValidUntil: inv.due_or_valid_until,
+          reminderSentAt: inv.reminder_sent_at ?? null,
           notes: inv.notes,
           convertedTxId: inv.converted_tx_id,
           createdAt: inv.created_at,

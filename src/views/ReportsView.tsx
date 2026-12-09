@@ -31,6 +31,7 @@ import {
   computePeriodReportData,
   exportPeriodReportCsv,
   getActiveTenant,
+  getActiveUser,
   getAppSettings,
   getStaffUsers,
   setStaffUsersLocal,
@@ -47,6 +48,7 @@ interface ReportsViewProps {
   t: Translations;
   onBack?: () => void;
   embedded?: boolean;
+  initialInterval?: ReportIntervalType;
 }
 
 function toLocalDateInput(d: Date): string {
@@ -70,21 +72,47 @@ function parseDateBounds(fromStr: string, toStr: string): { startMs: number; end
   return { startMs: start.getTime(), endMs: end.getTime() };
 }
 
-export const ReportsView: React.FC<ReportsViewProps> = ({ t, onBack, embedded = false }) => {
-  const todayStr = toLocalDateInput(new Date());
-  const [interval, setInterval] = useState<ReportIntervalType>('daily');
-  const [fromDate, setFromDate] = useState<string>(todayStr);
-  const [toDate, setToDate] = useState<string>(todayStr);
+function getBoundsForInterval(next: ReportIntervalType): { from: string; to: string } {
+  const now = new Date();
+  const today = toLocalDateInput(now);
+  if (next === 'weekly') {
+    const start = new Date(now);
+    const day = start.getDay();
+    const diff = day === 0 ? -6 : 1 - day;
+    start.setDate(start.getDate() + diff);
+    return { from: toLocalDateInput(start), to: today };
+  }
+  if (next === 'monthly') {
+    const start = new Date(now.getFullYear(), now.getMonth(), 1);
+    return { from: toLocalDateInput(start), to: today };
+  }
+  return { from: today, to: today };
+}
+
+export const ReportsView = ({
+  t,
+  onBack,
+  embedded = false,
+  initialInterval = 'daily' as ReportIntervalType,
+}: ReportsViewProps) => {
+  const safeInitialInterval: ReportIntervalType = initialInterval;
+  const initBounds = getBoundsForInterval(safeInitialInterval);
+  const [interval, setInterval] = useState<ReportIntervalType>(safeInitialInterval);
+  const [fromDate, setFromDate] = useState<string>(initBounds.from);
+  const [toDate, setToDate] = useState<string>(initBounds.to);
   const [staffFilter, setStaffFilter] = useState<string>('all');
   const [typeFilter, setTypeFilter] = useState<ReportTypeFilter>('all');
   const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   const tenant = getActiveTenant();
+  const activeUser = getActiveUser();
+  const isStaffLeader = activeUser?.role === 'admin' || activeUser?.role === 'supervisor';
   const settings = getAppSettings();
   const brand = resolveCompanyBrand(tenant, settings);
   const staffUsers = getStaffUsers();
 
   useEffect(() => {
+    if (!isStaffLeader) return;
     apiListUsers()
       .then((res) => {
         if (res.users && res.users.length > 0) {
@@ -92,26 +120,21 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ t, onBack, embedded = 
         }
       })
       .catch(() => {});
-  }, []);
+  }, [isStaffLeader]);
+
+  useEffect(() => {
+    const bounds = getBoundsForInterval(safeInitialInterval);
+    setInterval(safeInitialInterval);
+    setFromDate(bounds.from);
+    setToDate(bounds.to);
+  }, [safeInitialInterval]);
 
   const handleSelectInterval = (next: ReportIntervalType) => {
     setInterval(next);
-    const now = new Date();
-    const today = toLocalDateInput(now);
-    if (next === 'daily') {
-      setFromDate(today);
-      setToDate(today);
-    } else if (next === 'weekly') {
-      const start = new Date(now);
-      const day = start.getDay();
-      const diff = day === 0 ? -6 : 1 - day;
-      start.setDate(start.getDate() + diff);
-      setFromDate(toLocalDateInput(start));
-      setToDate(today);
-    } else if (next === 'monthly') {
-      const start = new Date(now.getFullYear(), now.getMonth(), 1);
-      setFromDate(toLocalDateInput(start));
-      setToDate(today);
+    if (next !== 'custom') {
+      const bounds = getBoundsForInterval(next);
+      setFromDate(bounds.from);
+      setToDate(bounds.to);
     }
   };
 
@@ -124,8 +147,10 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ t, onBack, embedded = 
     typeFilter,
   });
 
-  const selectedStaffObj = staffUsers.find((u) => u.id === staffFilter);
-  const staffFilterLabel = selectedStaffObj
+  const selectedStaffObj = isStaffLeader ? staffUsers.find((u) => u.id === staffFilter) : activeUser;
+  const staffFilterLabel = !isStaffLeader
+    ? `${activeUser?.displayName || 'My Account'} (Personal)`
+    : selectedStaffObj
     ? `${selectedStaffObj.displayName} (@${selectedStaffObj.username})`
     : 'All Staff Members';
 
@@ -308,24 +333,31 @@ export const ReportsView: React.FC<ReportsViewProps> = ({ t, onBack, embedded = 
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <div>
-            <label className="text-[11px] font-bold text-slate-600 flex items-center gap-1 mb-1">
-              <Users className="w-3 h-3 text-indigo-600" /> Staff Member
-            </label>
-            <select
-              id="report-staff-filter"
-              value={staffFilter}
-              onChange={(e) => setStaffFilter(e.target.value)}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-900"
-            >
-              <option value="all">All Staff Members ({staffUsers.length})</option>
-              {staffUsers.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.displayName} (@{u.username} • {u.role.replace('_', ' ')})
-                </option>
-              ))}
-            </select>
-          </div>
+          {isStaffLeader ? (
+            <div>
+              <label className="text-[11px] font-bold text-slate-600 flex items-center gap-1 mb-1">
+                <Users className="w-3 h-3 text-indigo-600" /> Staff Member
+              </label>
+              <select
+                id="report-staff-filter"
+                value={staffFilter}
+                onChange={(e) => setStaffFilter(e.target.value)}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-900"
+              >
+                <option value="all">All Staff Members ({staffUsers.length})</option>
+                {staffUsers.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.displayName} (@{u.username} • {u.role.replace('_', ' ')})
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : (
+            <div className="px-3 py-2 bg-indigo-50 border border-indigo-200 rounded-xl flex items-center gap-2 text-xs font-bold text-indigo-950">
+              <Users className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+              <span className="truncate">Scope: {activeUser?.displayName} (My Sales & Expenses)</span>
+            </div>
+          )}
 
           <div>
             <label className="text-[11px] font-bold text-slate-600 flex items-center gap-1 mb-1">

@@ -43,13 +43,17 @@ import {
   getAppSettings,
   updateAppSettings,
   getAllDebtors,
+  getAllInvoicesQuotes,
+  recordDebtorPayment,
+  markInvoiceReminderSent,
   getActiveSession,
   setActiveSession,
   clearActiveSession,
-  getUnreadNotificationsCount,
+  getWorkspaceNotifications,
   setWorkspaceNotificationsLocal,
   isNotificationSoundEnabled,
   claimNewlyArrivedUnreadNotifications,
+  type ReportIntervalType,
 } from './db/storage';
 import {
   apiLogin,
@@ -65,7 +69,13 @@ import {
   getSyncState,
   type SyncState,
 } from './db/sync';
-import { initAudioUnlockListener, playNotificationAlert } from './utils/audio';
+import { initAudioUnlockListener, playNotificationAlert, playSuccessChime } from './utils/audio';
+import {
+  computeScheduledNotifications,
+  evaluateAndClaimDueReminders,
+  acknowledgeReminderCycle,
+} from './utils/scheduledReminders';
+import { formatUsd } from './utils/formatters';
 import { translations } from './i18n/translations';
 import { usePwaInstall } from './hooks/usePwaInstall';
 import { AuthView } from './views/AuthView';
@@ -85,6 +95,8 @@ type ActiveTab = 'home' | 'debtors' | 'summary' | 'stock' | 'invoices' | 'settin
 
 export default function App() {
   const [summaryInitialSubView, setSummaryInitialSubView] = useState<'overview' | 'compile'>('overview');
+  const [summaryInitialInterval, setSummaryInitialInterval] = useState<ReportIntervalType>('daily');
+  const [reminderTick, setReminderTick] = useState<number>(0);
 
   useEffect(() => {
     initDatabase();
@@ -125,7 +137,29 @@ export default function App() {
   const activeUser = activeSession?.user || null;
   const activeTenant = activeSession?.tenant || null;
   const isSupervisorOrAdmin = activeUser?.role === 'admin' || activeUser?.role === 'supervisor';
-  const unreadNotifsCount = isSupervisorOrAdmin ? getUnreadNotificationsCount() : 0;
+
+  const allDebtors = activeTenant ? getAllDebtors() : [];
+  const allInvoicesQuotes = activeTenant ? getAllInvoicesQuotes() : [];
+
+  const scheduledResult =
+    activeTenant && activeUser && !activeUser.mustChangePin
+      ? computeScheduledNotifications({
+          tenant: activeTenant,
+          user: activeUser,
+          debtors: allDebtors,
+          invoicesQuotes: allInvoicesQuotes,
+        })
+      : { notifications: [] };
+
+  const serverNotifs = isSupervisorOrAdmin ? getWorkspaceNotifications() : [];
+  const combinedNotifications: WorkspaceNotification[] = [
+    ...scheduledResult.notifications,
+    ...serverNotifs,
+  ].sort((a, b) => b.createdAt - a.createdAt);
+
+  const unreadNotifsCount = combinedNotifications.filter((n) => !n.isRead).length;
+  // Touch reminderTick in calculation dependency
+  void reminderTick;
 
   const [currentLanguage, setCurrentLanguage] = useState<SupportedLanguage>(settings.language || 'en');
   const [activeTab, setActiveTab] = useState<ActiveTab>('home');
@@ -174,22 +208,21 @@ export default function App() {
 
   const t = translations[currentLanguage] || translations.en;
 
-  const triggerAlertsForNewlyArrived = () => {
-    const newlyArrived = claimNewlyArrivedUnreadNotifications();
-    if (newlyArrived.length === 0) return;
+  const emitNotificationsAlert = (arrived: WorkspaceNotification[]) => {
+    if (arrived.length === 0) return;
 
-    const latest = newlyArrived[0];
+    const latest = arrived[0];
     setActiveNotifBanner(latest);
     setTimeout(() => {
       setActiveNotifBanner((prev) => (prev?.id === latest.id ? null : prev));
-    }, 6500);
+    }, 8000);
 
     if (isNotificationSoundEnabled()) {
       playNotificationAlert();
     }
 
     if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
-      const notifBody = latest.message || `${latest.actorName} recorded a transaction`;
+      const notifBody = latest.message || `${latest.actorName} alert`;
       if ('serviceWorker' in navigator) {
         navigator.serviceWorker.ready
           .then((reg) =>
@@ -217,13 +250,18 @@ export default function App() {
     }
   };
 
-  // Sync PWA Home-Screen App Icon Badge count for Admin / Supervisor
+  const triggerAlertsForNewlyArrived = () => {
+    const newlyArrived = claimNewlyArrivedUnreadNotifications();
+    emitNotificationsAlert(newlyArrived);
+  };
+
+  // Sync PWA Home-Screen App Icon Badge count for ALL authenticated users
   useEffect(() => {
     const nav = navigator as Navigator & {
       setAppBadge?: (count?: number) => Promise<void>;
       clearAppBadge?: () => Promise<void>;
     };
-    if (!isSupervisorOrAdmin) {
+    if (!activeUser || activeUser.mustChangePin) {
       void nav.clearAppBadge?.().catch(() => {});
       return;
     }
@@ -232,7 +270,42 @@ export default function App() {
     } else {
       void nav.clearAppBadge?.().catch(() => {});
     }
-  }, [unreadNotifsCount, isSupervisorOrAdmin]);
+  }, [unreadNotifsCount, activeUser?.id, activeUser?.mustChangePin]);
+
+  // Scheduled EOD, Monthly Report, 08:00hrs Credit Due & Invoice Due evaluator for ALL roles
+  useEffect(() => {
+    if (!activeTenant || !activeUser || activeUser.mustChangePin) return;
+
+    const runSchedulerCheck = () => {
+      const result = evaluateAndClaimDueReminders({
+        tenant: activeTenant,
+        user: activeUser,
+        debtors: getAllDebtors(),
+        invoicesQuotes: getAllInvoicesQuotes(),
+      });
+      if (result.newlyTriggered.length > 0) {
+        emitNotificationsAlert(result.newlyTriggered);
+      }
+      setReminderTick((v) => v + 1);
+    };
+
+    runSchedulerCheck();
+    const schedTimer = window.setInterval(runSchedulerCheck, 60_000);
+    const onResume = () => runSchedulerCheck();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') runSchedulerCheck();
+    };
+    window.addEventListener('focus', onResume);
+    window.addEventListener('online', onResume);
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      window.clearInterval(schedTimer);
+      window.removeEventListener('focus', onResume);
+      window.removeEventListener('online', onResume);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [activeTenant?.id, activeUser?.id, activeUser?.role, activeUser?.mustChangePin]);
 
   // Listen to sync notification updates & poll server every 10s for Admin & Supervisor alerts
   useEffect(() => {
@@ -284,8 +357,12 @@ export default function App() {
     setActiveTab('settings');
   };
 
-  const handleOpenSummaryReports = (subView: 'overview' | 'compile' = 'overview') => {
+  const handleOpenSummaryReports = (
+    subView: 'overview' | 'compile' = 'overview',
+    interval: ReportIntervalType = 'daily'
+  ) => {
     setSummaryInitialSubView(subView);
+    setSummaryInitialInterval(interval);
     setActiveTab('summary');
   };
 
@@ -613,29 +690,27 @@ export default function App() {
               )}
             </button>
 
-            {/* Notification Bell with Badge (Admin & Supervisor) */}
-            {isSupervisorOrAdmin && (
-              <button
-                type="button"
-                id="header-notifications-btn"
-                onClick={() => {
-                  setSelectedNotifForModal(null);
-                  setIsNotificationsOpen(true);
-                }}
-                className="relative p-1.5 rounded-xl border bg-indigo-700 hover:bg-indigo-800 text-indigo-100 border-indigo-500 transition-colors"
-                title={t.notifications}
-              >
-                <Bell className="w-4 h-4" />
-                {unreadNotifsCount > 0 && (
-                  <span
-                    id="header-notifications-badge"
-                    className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-black flex items-center justify-center border border-indigo-700 shadow-xs"
-                  >
-                    {unreadNotifsCount > 99 ? '99+' : unreadNotifsCount}
-                  </span>
-                )}
-              </button>
-            )}
+            {/* Notification Bell with Badge (All Users: Reports + Credit Due + Admin/Supervisor Alerts) */}
+            <button
+              type="button"
+              id="header-notifications-btn"
+              onClick={() => {
+                setSelectedNotifForModal(null);
+                setIsNotificationsOpen(true);
+              }}
+              className="relative p-1.5 rounded-xl border bg-indigo-700 hover:bg-indigo-800 text-indigo-100 border-indigo-500 transition-colors"
+              title={t.notifications}
+            >
+              <Bell className="w-4 h-4" />
+              {unreadNotifsCount > 0 && (
+                <span
+                  id="header-notifications-badge"
+                  className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-black flex items-center justify-center border border-indigo-700 shadow-xs"
+                >
+                  {unreadNotifsCount > 99 ? '99+' : unreadNotifsCount}
+                </span>
+              )}
+            </button>
 
             {/* Mobile Invoices Shortcut */}
             <button
@@ -731,8 +806,8 @@ export default function App() {
         {/* PWA Install Banner */}
         <PwaInstallBanner />
 
-        {/* Live Workspace Transaction Notification Popup Banner (Admin & Supervisor) */}
-        {activeNotifBanner && isSupervisorOrAdmin && (
+        {/* Live Workspace & Reminder Notification Popup Banner */}
+        {activeNotifBanner && (
           <div className="w-full max-w-6xl mx-auto px-3 sm:px-6 lg:px-8 pt-2">
             <div
               id="live-notification-banner"
@@ -782,7 +857,7 @@ export default function App() {
                 onOpenRecordModal={handleOpenRecordModal}
                 onNavigateToDebtors={() => setActiveTab('debtors')}
                 onNavigateToInvoices={() => setActiveTab('invoices')}
-                onNavigateToReports={() => handleOpenSummaryReports('compile')}
+                onNavigateToReports={() => handleOpenSummaryReports('compile', 'daily')}
                 onNavigateToSettings={handleNavigateToSettings}
                 t={t}
               />
@@ -794,6 +869,7 @@ export default function App() {
               <SummaryView
                 t={t}
                 initialSubView={summaryInitialSubView}
+                initialReportInterval={summaryInitialInterval}
                 onToast={showToast}
               />
             )}
@@ -987,18 +1063,59 @@ export default function App() {
         />
       )}
 
-      {/* Workspace Notifications Panel Modal */}
-      {isSupervisorOrAdmin && (
-        <NotificationsPanelModal
-          isOpen={isNotificationsOpen}
-          onClose={() => {
-            setIsNotificationsOpen(false);
-            setSelectedNotifForModal(null);
-          }}
-          t={t}
-          initialSelectedNotif={selectedNotifForModal}
-        />
-      )}
+      {/* Notifications & Reminders Panel Modal (All Authenticated Users) */}
+      <NotificationsPanelModal
+        isOpen={isNotificationsOpen}
+        onClose={() => {
+          setIsNotificationsOpen(false);
+          setSelectedNotifForModal(null);
+        }}
+        t={t}
+        notifications={combinedNotifications}
+        initialSelectedNotif={selectedNotifForModal}
+        onAckReminderCycle={(cycleKey) => {
+          if (activeTenant && activeUser) {
+            acknowledgeReminderCycle(activeTenant.id, activeUser.id, cycleKey);
+            setReminderTick((v) => v + 1);
+          }
+        }}
+        onOpenDailyReport={(cycleKey) => {
+          if (cycleKey && activeTenant && activeUser) {
+            acknowledgeReminderCycle(activeTenant.id, activeUser.id, cycleKey);
+            setReminderTick((v) => v + 1);
+          }
+          handleOpenSummaryReports('compile', 'daily');
+        }}
+        onOpenMonthlyReport={(cycleKey) => {
+          if (cycleKey && activeTenant && activeUser) {
+            acknowledgeReminderCycle(activeTenant.id, activeUser.id, cycleKey);
+            setReminderTick((v) => v + 1);
+          }
+          handleOpenSummaryReports('compile', 'monthly');
+        }}
+        onOpenInvoices={() => setActiveTab('invoices')}
+        onMarkCustomerCreditPaid={(customerId, customerName, balanceCents) => {
+          if (balanceCents > 0) {
+            recordDebtorPayment(
+              customerId,
+              balanceCents,
+              'Marked paid via credit due reminder'
+            );
+            playSuccessChime();
+            void syncWithServer();
+            setReminderTick((v) => v + 1);
+            showToast(
+              `Marked ${customerName} as Paid (${formatUsd(balanceCents)}). Due reminder stopped!`
+            );
+          }
+        }}
+        onMarkInvoiceReminderSent={(invoiceId, invoiceNumber) => {
+          markInvoiceReminderSent(invoiceId);
+          void syncWithServer();
+          setReminderTick((v) => v + 1);
+          showToast(`Client reminder marked sent for ${invoiceNumber}. Alert stopped!`);
+        }}
+      />
     </div>
   );
 }

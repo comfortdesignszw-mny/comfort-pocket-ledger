@@ -394,9 +394,10 @@ export function wipeTenantLocalData(tenantId: string): void {
     const keysToRemove: string[] = [];
     const prefix = `pocket_ledger_t_${tenantId}_`;
     const notifPrefix = `pocket_ledger_alerted_notifs_${tenantId}_`;
+    const remPrefix = `pocket_ledger_reminders_${tenantId}_`;
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i);
-      if (k && (k.startsWith(prefix) || k.startsWith(notifPrefix))) {
+      if (k && (k.startsWith(prefix) || k.startsWith(notifPrefix) || k.startsWith(remPrefix))) {
         keysToRemove.push(k);
       }
     }
@@ -1084,6 +1085,22 @@ export function convertInvoiceToSale(
   persistInvoicesQuotes();
   notifySubscribers(true);
   return { invoice: inv, transaction: tx };
+}
+
+export function markInvoiceReminderSent(invoiceId: string): InvoiceQuote | null {
+  initDatabase();
+  const idx = invoicesQuotesCache.findIndex((d) => d.id === invoiceId);
+  if (idx < 0) return null;
+  const updated: InvoiceQuote = {
+    ...invoicesQuotesCache[idx],
+    reminderSentAt: Date.now(),
+    updatedAt: Date.now(),
+    syncStatus: 'pending',
+  };
+  invoicesQuotesCache[idx] = updated;
+  persistInvoicesQuotes();
+  notifySubscribers(true);
+  return updated;
 }
 
 export function deleteInvoiceQuote(id: string): boolean {

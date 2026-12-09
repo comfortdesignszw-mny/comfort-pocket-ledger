@@ -205,6 +205,7 @@ export interface InvoiceQuote {
   totalUsd: number;
   status: InvoiceDocStatus;
   dueOrValidUntil?: number | null;
+  reminderSentAt?: number | null;
   notes?: string | null;
   convertedTxId?: string | null;
   createdAt: number;
@@ -230,7 +231,11 @@ export type NotificationEventType =
   | 'credit_sale'
   | 'debt_repayment'
   | 'reversal'
-  | 'edit_request';
+  | 'edit_request'
+  | 'eod_report_reminder'
+  | 'monthly_report_reminder'
+  | 'customer_credit_due'
+  | 'invoice_due';
 
 export interface WorkspaceNotificationDetails {
   txId?: string;
@@ -242,6 +247,19 @@ export interface WorkspaceNotificationDetails {
   description?: string | null;
   debtorId?: string | null;
   debtorName?: string | null;
+  customerId?: string | null;
+  customerName?: string | null;
+  customerPhone?: string | null;
+  expectedRepaymentDate?: number | null;
+  invoiceId?: string | null;
+  invoiceNumber?: string | null;
+  dueOrValidUntil?: number | null;
+  reminderSentAt?: number | null;
+  cycleKey?: string;
+  isOverdue?: boolean;
+  reminderMessage?: string;
+  whatsappHref?: string | null;
+  smsHref?: string | null;
   items?: TransactionLineItem[];
   notes?: string | null;
   reason?: string | null;
@@ -263,6 +281,7 @@ export interface WorkspaceNotification {
   paymentMethod?: string | null;
   details: WorkspaceNotificationDetails;
   isRead: boolean;
+  isLocalReminder?: boolean;
   createdAt: number;
 }
 

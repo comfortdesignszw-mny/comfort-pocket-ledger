@@ -6,7 +6,7 @@
  * Builds warm, polite WhatsApp (`wa.me`) and SMS (`sms:`) links + overdue indicators.
  */
 
-import type { DebtorWithBalance } from '../types';
+import type { DebtorWithBalance, InvoiceQuote } from '../types';
 import { formatUsd } from './formatters';
 
 export function buildWarmReminderMessage(params: {
@@ -30,6 +30,26 @@ export function buildWarmReminderMessage(params: {
   }
 
   return `Warm greetings ${params.customerName}! Thank you for doing business with ${biz}. We truly appreciate your support and look forward to serving you again soon!`;
+}
+
+export function buildInvoiceReminderMessage(params: {
+  customerName: string;
+  docNumber: string;
+  totalUsd: number;
+  businessName?: string | null;
+  dueOrValidUntil?: number | null;
+}): string {
+  const biz = (params.businessName || 'our company').trim();
+  const amountText = formatUsd(Math.max(0, params.totalUsd));
+  const dueText = params.dueOrValidUntil
+    ? ` (due on ${new Date(params.dueOrValidUntil).toLocaleDateString('en-GB', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+      })})`
+    : '';
+
+  return `Warm greetings ${params.customerName}! This is a friendly payment reminder from ${biz} that Invoice ${params.docNumber} for ${amountText}${dueText} is now due for payment. Kindly process payment at your earliest convenience and let us know if you need a copy of the invoice. Thank you for your business!`;
 }
 
 export function normalizeWhatsAppDigits(phone?: string | null): string | null {
@@ -71,6 +91,34 @@ export function buildCustomerReminderLinks(
 
   const waDigits = normalizeWhatsAppDigits(customer.phoneNumber);
   const smsNum = normalizeSmsNumber(customer.phoneNumber);
+
+  return {
+    message,
+    whatsappHref: waDigits
+      ? `https://wa.me/${waDigits}?text=${encodeURIComponent(message)}`
+      : null,
+    smsHref: smsNum ? `sms:${smsNum}?body=${encodeURIComponent(message)}` : null,
+  };
+}
+
+export function buildInvoiceReminderLinks(
+  invoice: Pick<InvoiceQuote, 'customerName' | 'customerPhone' | 'docNumber' | 'totalUsd' | 'dueOrValidUntil'>,
+  businessName?: string | null
+): {
+  message: string;
+  whatsappHref: string | null;
+  smsHref: string | null;
+} {
+  const message = buildInvoiceReminderMessage({
+    customerName: invoice.customerName,
+    docNumber: invoice.docNumber,
+    totalUsd: invoice.totalUsd,
+    businessName,
+    dueOrValidUntil: invoice.dueOrValidUntil,
+  });
+
+  const waDigits = normalizeWhatsAppDigits(invoice.customerPhone);
+  const smsNum = normalizeSmsNumber(invoice.customerPhone);
 
   return {
     message,
@@ -126,3 +174,16 @@ export function dateInputValueToTimestamp(val: string): number | null {
   const [y, m, d] = parts;
   return new Date(y, m - 1, d, 12, 0, 0, 0).getTime();
 }
+
+export function formatLocalDateKey(ts: number): string {
+  const d = new Date(ts);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+}
+
+export function getDayMorningTimestamp(ts: number, hour = 8): number {
+  const d = new Date(ts);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), hour, 0, 0, 0).getTime();
+}
+
